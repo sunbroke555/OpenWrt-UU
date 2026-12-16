@@ -9,6 +9,8 @@ overlay=$(mktemp -d)
 trap 'rm -rf "$overlay"' EXIT
 cp -a files/. "$overlay/"
 if [[ -n ${SSH_PUBLIC_KEY:-} ]]; then
+    # ssh-keygen -l also accepts private keys. Only allow a single public key line.
+    awk 'NR != 1 || $1 !~ /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))$/ {exit 1}' "$SSH_PUBLIC_KEY"
     ssh-keygen -lf "$SSH_PUBLIC_KEY" >/dev/null
     install -m 600 -D "$SSH_PUBLIC_KEY" "$overlay/etc/dropbear/authorized_keys"
 fi
@@ -29,5 +31,9 @@ out=$root/dist/$version
 mkdir -p "$out"
 cp "$builder"/bin/targets/x86/64/*-ext4-combined-efi.img.gz "$builder"/bin/targets/x86/64/*.manifest "$out/"
 cd "$out"
-gzip -t ./*.img.gz
+image=$(echo ./*.img.gz)
+gzip -t "$image" || {
+    # OpenWrt 24.10 appends an FWx0 metadata trailer after a valid gzip stream.
+    [[ $? == 2 && $(tail -c 16 "$image" | head -c 4) == FWx0 ]] || exit 1
+}
 sha256sum ./*.img.gz ./*.manifest > SHA256SUMS

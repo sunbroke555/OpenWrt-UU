@@ -1,5 +1,5 @@
 #!/bin/sh
-set -eu
+set -e
 deny() {
 	printf 'Status: 403 Forbidden\r\nContent-Type: text/plain\r\n\r\nForbidden\n'
 	exit 0
@@ -27,6 +27,6 @@ json_add_string version "$UU_VERSION"
 json_add_string wan "$(addr eth0)"
 json_add_string lan "$(addr br-lan)"
 json_add_string sn "$(cat /sys/class/net/br-lan/address)"
-json_add_string logs "$(logread -e 'uu:' | tail -n 8)"
+json_add_string logs "$(uuctl log | tail -n 8)"
 if pidof uuplugin >/dev/null; then json_add_boolean running 1; else json_add_boolean running 0; fi
 json_dump

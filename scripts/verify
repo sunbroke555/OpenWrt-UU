@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+shellcheck -x build.sh scripts/{build-all,deploy-pve,prepare,check-updates}
+shellcheck -s sh -e SC1091,SC2034 files/usr/sbin/* files/etc/init.d/* files/etc/uci-defaults/* web/www/cgi-bin/uu
+for v in 25.12.6 24.10.8 24.10.3; do
+    (
+        cd "dist/$v"
+        sha256sum -c SHA256SUMS
+        for package in qemu-ga kmod-tun kmod-nfnetlink kmod-nf-conntrack-netlink; do
+            grep -q "^$package " ./*.manifest
+        done
+    )
+done

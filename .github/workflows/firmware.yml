@@ -1,0 +1,60 @@
+name: Firmware
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '17 4 * * 1'
+permissions:
+  contents: read
+jobs:
+  upstream:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/check-updates
+  firmware:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gawk gettext libncurses-dev libssl-dev python3 rsync unzip wget zstd file shellcheck
+      - run: ./scripts/build-all
+      - run: ./scripts/verify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-uu
+          path: dist/
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: '*.log'
+  release:
+    needs: firmware
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: openwrt-uu
+          path: dist
+      - name: Publish tagged firmware
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp scripts/deploy-pve dist/
+          cd dist
+          mv ./*/*.img.gz ./*/*.manifest .
+          sha256sum ./*.img.gz ./*.manifest deploy-pve > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            SHA256SUMS deploy-pve ./*.img.gz ./*.manifest

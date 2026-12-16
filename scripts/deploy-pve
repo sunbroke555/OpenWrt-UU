@@ -11,10 +11,13 @@ test -d "/sys/class/net/$bridge/bridge"
 cd "$(dirname "$image")"
 image=$(basename "$image")
 [[ $image =~ ^openwrt-[0-9.]+-x86-64-generic-ext4-combined-efi.img.gz$ ]] || exit 2
-awk -v f="$image" '$2==f {print $1 "  " f}' SHA256SUMS | sha256sum -c -
+awk -v f="$image" '$2==f || $2=="./" f {print $1 "  " f}' SHA256SUMS | sha256sum -c -
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-gzip -dc "$image" > "$tmp/uu.img"
+gzip -dc "$image" > "$tmp/uu.img" || {
+    # OpenWrt 24.10 appends an FWx0 metadata trailer after a valid gzip stream.
+    [[ $? == 2 && $(tail -c 16 "$image" | head -c 4) == FWx0 ]] || exit 1
+}
 qm create "$vmid" --name "openwrt-uu-$vmid" --memory 512 --cores 1 --cpu host \
     --machine q35 --bios ovmf --ostype l26 --agent enabled=1 --serial0 socket \
     --net0 "virtio,bridge=$bridge" --net1 "virtio,bridge=$bridge" \
