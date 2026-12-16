@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>OpenWrt-UU 控制台</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f8;color:#192632;font:15px/1.6 system-ui,sans-serif}
+main{max-width:790px;margin:auto;padding:6vh 20px}
+header,section,footer{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{font-size:18px;letter-spacing:-.3px}
+svg{vertical-align:middle;margin-right:10px}
+small,dt,footer{font-size:13px;color:#576a7a}
+article{background:#fff;border:1px solid #dfe5ea;border-radius:18px;padding:clamp(20px,4vw,36px);margin:25px 0}
+h1{font-size:26px;letter-spacing:-1px;margin:0 0 4px}
+h1:before{content:"";display:inline-block;background:#c17c27;width:11px;height:11px;border-radius:50%;margin:0 12px 3px 0}
+.on:before{background:#16836d}
+button{font:inherit;cursor:pointer;border:1px solid #cfd7de;color:#192632;background:white;border-radius:9px;padding:8px 16px}
+button:hover{background:#edf4f6}button:disabled{opacity:.6;cursor:wait}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:22px;margin:26px 0;padding-top:24px;border-top:1px solid #e1e6ea}
+dd{font:600 17px/1.8 ui-monospace,monospace;margin:0}
+p{margin:0;background:#eef6f5;padding:14px 16px;border-radius:9px;color:#22584e;font-size:14px}
+h2{font-size:16px}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#cbdce5;background:#162531;padding:20px;border-radius:12px;font:13px/1.9 ui-monospace,monospace}
+[hidden]{display:none!important}
+main.auth{max-width:490px}
+label,input{display:block;width:100%}
+label{margin:16px 0 6px;font-weight:550}
+input{padding:11px;border:1px solid #c7d2d9;border-radius:9px;font:inherit;color:inherit}
+input:focus{outline:2px solid #16836d;outline-offset:2px}
+input[readonly]{background:#f5f7f9}
+form button{margin:24px 0 0;background:#176858;color:white;width:100%;font-weight:600}
+form button:hover{background:#105447}
+form h1:before{display:none}
+form p{margin-top:16px;font-size:13px}
+code{overflow-wrap:anywhere}
+#message{color:#942c17;background:#fff1ed}
+#logout{border:none;background:transparent;padding:3px 6px}
+nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+</style>
+<main class="auth">
+<header><strong><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#176858"/><path d="M7 9v10a5 5 0 0 0 10 0V9m-2 0v10a5 5 0 0 0 10 0V9" fill="none" stroke="white" stroke-width="3"/></svg>OpenWrt-UU</strong><nav><small id="firmware"></small><button id="logout" hidden>退出</button></nav></header>
+<p role="alert" id="message" hidden></p>
+<form id="auth" hidden>
+<article>
+<h1 id="title">登录管理页</h1>
+<small id="hint">使用 OpenWrt 系统密码</small>
+<label for="user">账户</label><input id="user" value="root" autocomplete="username" readonly>
+<div id="pairing" hidden>
+<p>在虚拟机控制台运行 <code>uuctl setup</code>，先核对证书指纹，再输入 10 分钟内有效的配对码。设置后即可使用相同密码登录 SSH。</p>
+<label for="code">一次性配对码</label><input id="code" autocomplete="one-time-code" autocapitalize="none" maxlength="16" spellcheck="false">
+</div>
+<label for="pass">密码</label><input id="pass" type="password" required autocomplete="current-password" maxlength="128">
+<div id="repeat" hidden><label for="confirm">再次输入密码</label><input id="confirm" type="password" autocomplete="new-password"></div>
+<button type="submit" id="submit">登录</button>
+</article></form>
+<div id="dashboard" hidden>
+<article>
+<section><div><h1 id="state" aria-live="polite">正在读取状态</h1><small id="version"></small></div><nav><button id="update">检查并更新插件</button><button id="restart">重启插件</button></nav></section>
+<dl><div><dt>绑定网关 · br-lan</dt><dd id="lan">—</dd></div><div><dt>出口地址 · eth0</dt><dd id="wan">—</dd></div><div><dt>设备 SN</dt><dd id="sn">—</dd></div></dl>
+<p>在 UU 主机加速 App 添加路由器时，使用上方的绑定网关。实际加速状态请在 App 内查看。</p>
+</article>
+<h2>插件启动日志</h2><pre id="logs">正在读取日志…</pre>
+<footer><span>每 5 秒刷新</span><span id="updated"></span></footer>
+</div></main>
+<script>
+const el=id=>document.getElementById(id)
+let setup=false,busy=false
+function message(text=''){
+ el('message').textContent=text
+ el('message').hidden=!text
+}
+async function request(path,data){
+ const res=await fetch('/'+path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
+ if(!res.ok)throw Error((await res.text()).trim())
+ if(res.status!==204)return res.json()
+}
+async function refresh(){
+ const d=await request('status')
+ document.querySelector('main').classList.toggle('auth',!d.authenticated)
+ el('auth').hidden=d.authenticated
+ el('dashboard').hidden=el('logout').hidden=!d.authenticated
+ if(!d.authenticated){
+  setup=d.setup
+  for(const id of ['lan','sn','logs','version','wan','firmware'])el(id).textContent=''
+  el('pairing').hidden=el('repeat').hidden=!setup
+  el('confirm').required=el('code').required=setup
+  el('pass').autocomplete=setup?'new-password':'current-password'
+  el('title').textContent=setup?'设置管理员密码':'登录管理页'
+  el('hint').textContent=setup?'至少 12 个字符，最多 128 字节':'使用 OpenWrt 系统密码'
+  el('submit').textContent=setup?'设置密码并登录':'登录'
+  return
+ }
+ for(const id of ['lan','wan','sn','logs'])el(id).textContent=d[id]||'—'
+ el('firmware').textContent='OpenWrt '+d.firmware
+ el('version').textContent='网易 UU · '+d.version
+ el('state').textContent=d.running?'插件运行中':'插件未运行'
+ el('state').className=d.running?'on':''
+ el('updated').textContent='更新于 '+new Date().toLocaleTimeString()
+}
+async function run(path,data){
+ if(busy)return
+ busy=true
+ document.querySelectorAll('button').forEach(b=>b.disabled=true)
+ message()
+ try{
+  if(path){
+   await request(path,data)
+   el('auth').reset()
+  }
+  await refresh()
+ }catch(e){
+  message(e.message)
+  if(path)await refresh().catch(()=>{})
+ }finally{
+  document.querySelectorAll('button').forEach(b=>b.disabled=false)
+  busy=false
+ }
+}
+el('auth').onsubmit=e=>{
+ e.preventDefault()
+ const password=el('pass').value
+ if(setup&&password!==el('confirm').value)return message('两次输入的密码不一致')
+ run(setup?'setup':'login',{username:'root',code:el('code').value,password})
+}
+el('logout').onclick=()=>run('logout',{})
+el('restart').onclick=()=>{if(confirm('重启会中断正在进行的加速，继续吗？'))run('restart',{})}
+el('update').onclick=()=>{if(confirm('有新版时将更新并重启 UU 插件，继续吗？'))run('update',{})}
+run()
+setInterval(()=>{if(!el('dashboard').hidden)run()},5000)
+</script>
+</html>

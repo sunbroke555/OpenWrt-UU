@@ -2,7 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 pids=()
-for v in 25.12.6 24.10.8 24.10.3; do
+mapfile -t versions < versions
+for v in "${versions[@]}"; do
     ./build.sh "$v" > "$v.log" 2>&1 &
     pids+=("$!")
 done

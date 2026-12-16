@@ -1,18 +1,76 @@
-#!/usr/bin/env bash
-set -euo pipefail
-cd "$(dirname "$0")/.."
-# shellcheck source=files/etc/uu-release
-. files/etc/uu-release
-versions=$(curl -fsSL --max-time 30 https://downloads.openwrt.org/.versions.json)
-stable=$(jq -er '.stable_version' <<< "$versions")
-oldstable=$(jq -er '.oldstable_version' <<< "$versions")
-plugin=$(curl -fsSL --max-time 30 'https://router.uu.163.com/api/plugin?type=openwrt-x86_64&output=text')
-[[ $plugin =~ /openwrt-x86_64/(v[0-9.]+)/uu.tar.gz ]] || exit 1
-latest=${BASH_REMATCH[1]}
-echo "OpenWrt $stable / $oldstable · UU $latest"
-for v in "$stable" "$oldstable"; do
-    grep -Fq "openwrt-imagebuilder-$v-x86-64." builders.sha256 || exit 1
-done
-[[ $latest == "$UU_VERSION" ]]
-curl -fsSL --max-time 45 "https://uurouter.gdl.netease.com/uuplugin/openwrt-x86_64/$latest/uu.tar.gz" | \
-    sha256sum -c <(echo "$UU_SHA256  -")
+#!/usr/bin/env python3
+"""Resolve the two maintained OpenWrt branches and pin a verified UU archive."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+
+def fetch(url):
+    return subprocess.check_output([
+        "curl", "--proto", "=https", "--retry", "3", "--retry-all-errors",
+        "--max-time", "60", "--max-filesize", "20971520", "-fsSL", url,
+    ])
+
+
+def number(v):
+    if not re.fullmatch(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}", v):
+        raise ValueError("Invalid upstream version")
+    return tuple(map(int, v.split(".")))
+
+
+def resolve(root, get=fetch):
+    current = (root / "versions").read_text().splitlines()
+    upstream = json.loads(get("https://downloads.openwrt.org/.versions.json"))
+    versions = [upstream["stable_version"], upstream["oldstable_version"], current[2]]
+    for old, new in zip(current, versions):
+        if number(new) < number(old):
+            raise ValueError("Refusing OpenWrt downgrade")
+    if number(versions[0]) <= number(versions[1]):
+        raise ValueError("Inconsistent release branches")
+    versions = list(dict.fromkeys(versions))
+    records = (root / "builders.sha256").read_text().splitlines()
+    pins = {line.split()[1]: line.split()[0] for line in records}
+    lines = []
+    for v in reversed(versions):
+        filename = f"openwrt-imagebuilder-{v}-x86-64.Linux-x86_64.tar.zst"
+        if filename not in pins:
+            sums = get(f"https://downloads.openwrt.org/releases/{v}/targets/x86/64/sha256sums").decode()
+            pins[filename], = re.findall(r"^([a-f0-9]{64}) +\*?" + re.escape(filename) + "$", sums, re.M)
+        lines.append(f"{pins[filename]}  {filename}")
+
+    api = get("https://router.uu.163.com/api/plugin?type=openwrt-x86_64&output=text").decode()
+    match = re.search(r"/openwrt-x86_64/v([0-9.]+)/uu\.tar\.gz", api.split(",")[0])
+    if not match:
+        raise ValueError("Unexpected NetEase metadata")
+    version = match[1]
+    cfg = dict(line.split("=", 1) for line in (root / "files/etc/uu-release").read_text().splitlines())
+    if number(version) < number(cfg["UU_VERSION"].removeprefix("v")):
+        raise ValueError("Refusing UU downgrade")
+    data = get(f"https://uurouter.gdl.netease.com/uuplugin/openwrt-x86_64/v{version}/uu.tar.gz")
+    digest = hashlib.sha256(data).hexdigest()
+    if hashlib.md5(data, usedforsecurity=False).hexdigest() != api.split(",")[1].strip():
+        raise ValueError("UU archive disagrees with NetEase metadata")
+    if "v" + version == cfg["UU_VERSION"] and cfg["UU_SHA256"] != digest:
+        raise ValueError("Same UU version, different digest. Manual review required.")
+    print("OpenWrt", *versions, "UU", version)
+    return {
+        "versions": "\n".join(versions) + "\n",
+        "builders.sha256": "\n".join(lines) + "\n",
+        "files/etc/uu-release": f"UU_VERSION=v{version}\nUU_SHA256={digest}\n",
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    changes = resolve(root)
+    for path, text in changes.items():
+        if (root / path).read_text() != text:
+            print("Update available:", path)
+            if args.apply:
+                (root / path).write_text(text)

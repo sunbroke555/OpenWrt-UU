@@ -1,6 +1,12 @@
 """Boot a throwaway copy with two user-mode networks on a Linux KVM host."""
 import base64
+import hashlib
+import http.client
 import json
+import re
+import secrets
+import shutil
+import ssl
 import os
 from pathlib import Path
 import select
@@ -11,6 +17,62 @@ import tempfile
 import time
 
 
+def port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def web_test(shell, https, ssh, tmp):
+    setup = shell("uuctl setup")
+    fingerprint = re.search(r"SHA-256: ([0-9A-F]+)", setup)[1]
+    pin = setup.split()[-1]
+    password = secrets.token_hex(14)
+    login = dict(username="root", password=password)
+    cookie = ""
+
+    def request(path, data=None, expected=200, origin="https://10.0.3.15"):
+        nonlocal cookie
+        # Pin the certificate obtained over the independent guest-agent channel.
+        client = http.client.HTTPSConnection("127.0.0.1", https, timeout=15,
+                                              context=ssl._create_unverified_context())
+        client.connect()
+        cert = client.sock.getpeercert(binary_form=True)
+        assert hashlib.sha256(cert).hexdigest().upper() == fingerprint
+        headers = {"Host": "10.0.3.15", "Cookie": cookie, "Origin": origin,
+                   "Content-Type": "application/json"}
+        client.request("GET" if data is None else "POST", path,
+                       None if data is None else json.dumps(data), headers)
+        response = client.getresponse()
+        body = response.read()
+        client.close()
+        assert response.status == expected, (path, response.status, body[:120])
+        if response.getheader("Set-Cookie"):
+            cookie = response.getheader("Set-Cookie").split(";")[0]
+        return body
+
+    assert json.loads(request("/status")) == {"setup": True, "authenticated": False}
+    request("/restart", {}, 401)
+    request("/setup", dict(login, code="invalid"), 401)
+    request("/setup", dict(login, code=pin), 204)
+    request("/setup", dict(login, code=pin), 409)
+    request("/restart", {}, 403, origin="https://other.invalid")
+    status = json.loads(request("/status"))
+    assert status["authenticated"]
+    request("/logout", {}, 204)
+    request("/restart", {}, 401)
+    request("/login", dict(login, password="wrong"), 401)
+    request("/login", login, 204)
+    assert json.loads(request("/status"))["authenticated"]
+    assert shell("uci get dropbear.main.RootPasswordAuth") == "on"
+    result = subprocess.run(["sshpass", "ssh", "-p", str(ssh), "-o", "StrictHostKeyChecking=accept-new",
+                             "-o", f"UserKnownHostsFile={tmp}/known", "-o", "PreferredAuthentications=password",
+                             "root@127.0.0.1", "id -u"], input=password+chr(10),
+                            capture_output=True, text=True, timeout=15)
+    assert result.stdout.strip() == "0", result.stderr
+    return status
+
+
 def check(archive, tmp):
     disk = tmp / "uu.img"
     with disk.open("wb") as output:
@@ -19,15 +81,23 @@ def check(archive, tmp):
         unpack.check_returncode()
     channel = tmp / "agent"
     bios = os.getenv("OVMF", "/usr/share/edk2/x64/OVMF.4m.fd")
+    https, ssh = port(), port()
     cmd = [
         "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "512",
         "-machine", "q35", "-bios", bios, "-display", "none", "-serial", f"file:{tmp}/serial",
         "-drive", f"file={disk},if=virtio,format=raw",
         "-nic", "user,model=virtio-net-pci,net=10.0.2.0/24",
-        "-nic", "user,model=virtio-net-pci,net=10.0.3.0/24,restrict=on",
+        "-nic", f"user,model=virtio-net-pci,net=10.0.3.0/24,restrict=on,hostfwd=tcp:127.0.0.1:{https}-:443,hostfwd=tcp:127.0.0.1:{ssh}-:22",
         "-device", "virtio-serial", "-chardev", f"socket,id=agent,path={channel},server=on,wait=off",
         "-device", "virtserialport,chardev=agent,name=org.qemu.guest_agent.0",
     ]
+    if variables := os.getenv("OVMF_VARS"):
+        shutil.copyfile(variables, tmp / "vars.fd")
+        idx = cmd.index("-bios")
+        cmd[idx:idx + 2] = [
+            "-drive", f"if=pflash,format=raw,readonly=on,file={bios}",
+            "-drive", f"if=pflash,format=raw,file={tmp}/vars.fd",
+        ]
     with subprocess.Popen(cmd) as vm, socket.socket(socket.AF_UNIX) as sock:
         try:
             for _ in range(100):
@@ -70,15 +140,20 @@ def check(archive, tmp):
                     break
                 time.sleep(2)
             print(archive.name, shell("uuctl status; uuctl log"), flush=True)
-            status = json.loads(shell("wget -qO- http://127.0.0.1:8080/cgi-bin/uu"))
+            assert shell("uci get dropbear.main.PasswordAuth") == "off"
+            status = web_test(shell, https, ssh, tmp)
             assert status["running"] and status["logs"], status
             assert status["firmware"] == archive.parent.name
             assert status["lan"] == "10.0.3.15" and status["wan"] == "10.0.2.15"
+            assert shell("cat /proc/sys/net/ipv4/conf/all/arp_announce") == "2"
             assert shell("ip route").count("default") == 1
             assert shell("uci get dhcp.lan.ignore; uci get dhcp.wan.ignore") == "1\n1"
-            assert shell("uci get dropbear.main.PasswordAuth") == "off"
-            assert shell("netstat -lnt | grep ':8080' | awk '{print $4}'") == "127.0.0.1:8080"
+            assert shell("netstat -lnt | grep ':443 ' | awk '{print $4}'") == "10.0.3.15:443"
             old_pid = shell("pidof uuplugin")
+            # Optional online check against the already published manifest.
+            if os.getenv("UU_TEST_UPDATER"):
+                assert shell("uuctl update && echo success").endswith("success")
+                assert shell("pidof uuplugin") == old_pid
             shell("uuctl restart")
             time.sleep(3)
             assert shell("pidof uuplugin") not in ("", old_pid)
@@ -91,6 +166,8 @@ def check(archive, tmp):
 
 
 if __name__ == "__main__":
+    if len(sys.argv)<2:
+        raise SystemExit("Please specify a firmware image")
     for path in sys.argv[1:]:
         with tempfile.TemporaryDirectory() as name:
             check(Path(path), Path(name))

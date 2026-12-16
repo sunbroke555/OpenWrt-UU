@@ -1,33 +1,66 @@
 name: Firmware
 on:
   workflow_dispatch:
+    inputs:
+      update:
+        type: boolean
+        description: Check upstream and publish tested changes
+        default: false
   pull_request:
   push:
     branches: [main]
     tags: ['v*']
   schedule:
-    - cron: '17 4 * * 1'
+    - cron: '17 4 * * *'
 permissions:
   contents: read
+
 jobs:
-  upstream:
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./scripts/check-updates
   firmware:
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
+    outputs:
+      changed: ${{ steps.update.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
-      - run: |
+        with:
+          persist-credentials: false
+      - id: update
+        if: github.event_name == 'schedule' || (inputs.update && github.ref == 'refs/heads/main')
+        run: |
+          ./scripts/check-updates --apply
+          if git diff --quiet -- versions builders.sha256 files/etc/uu-release; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@v6
+        if: steps.update.outputs.changed != 'false'
+        with:
+          go-version-file: console/go.mod
+          cache-dependency-path: console/go.sum
+      - if: steps.update.outputs.changed != 'false'
+        run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential gawk gettext libncurses-dev libssl-dev python3 rsync unzip wget zstd file shellcheck
-      - run: ./scripts/build-all
-      - run: ./scripts/verify
+          sudo apt-get install -y build-essential gawk gettext libncurses-dev libssl-dev python3 rsync unzip wget zstd file shellcheck qemu-system-x86 ovmf sshpass acl
+          (cd console && go test ./... && go vet ./...)
+          python3 scripts/test_updates.py
+          ./scripts/build-all
+          ./scripts/verify
+      - name: Test EFI startup, UU, HTTPS and SSH before publication
+        if: steps.update.outputs.changed == 'true' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+        env:
+          OVMF: /usr/share/OVMF/OVMF_CODE_4M.fd
+          OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
+        run: |
+          sudo setfacl -m "u:$USER:rw" /dev/kvm
+          python3 scripts/smoke.py dist/*/*.img.gz
+      - if: steps.update.outputs.changed != 'false'
+        run: |
+          mkdir -p dist/pins
+          cp versions builders.sha256 files/etc/uu-release dist/pins/
       - uses: actions/upload-artifact@v4
+        if: steps.update.outputs.changed != 'false'
         with:
           name: openwrt-uu
           path: dist/
@@ -36,9 +69,10 @@ jobs:
         with:
           name: build-logs
           path: '*.log'
+
   release:
     needs: firmware
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: needs.firmware.outputs.changed == 'true' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -48,13 +82,27 @@ jobs:
         with:
           name: openwrt-uu
           path: dist
-      - name: Publish tagged firmware
+      - name: Publish verified versions
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANGED: ${{ needs.firmware.outputs.changed }}
         run: |
+          tag="$GITHUB_REF_NAME"
+          if [[ "$CHANGED" == true ]]; then
+            cp dist/pins/{versions,builders.sha256} .
+            cp dist/pins/uu-release files/etc/
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add versions builders.sha256 files/etc/uu-release
+            git commit -m "Update OpenWrt and UU pins after boot tests"
+            tag="v$(date -u +%Y%m%d)-$GITHUB_RUN_ID"
+            git tag "$tag"
+            git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
+          fi
           cp scripts/deploy-pve dist/
           cd dist
           mv ./*/*.img.gz ./*/*.manifest .
-          sha256sum ./*.img.gz ./*.manifest deploy-pve > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
-            SHA256SUMS deploy-pve ./*.img.gz ./*.manifest
+          cp pins/uu-release .
+          sha256sum ./*.img.gz ./*.manifest deploy-pve uu-release > SHA256SUMS
+          gh release create "$tag" --verify-tag --generate-notes \
+            SHA256SUMS deploy-pve uu-release ./*.img.gz ./*.manifest

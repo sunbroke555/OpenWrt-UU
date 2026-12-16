@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+umask 077
+. /etc/uu-release
+cache=/usr/sbin/uu
+mkdir -p "$cache"
+mkdir /tmp/uu-updating 2>/dev/null || { logger -t uu "Update already in progress"; exit 1; }
+dir=/tmp/uu-updating
+trap 'rm -rf "$dir"' EXIT
+fail() { logger -t uu "$1"; exit 1; }
+wget -q -T 20 -O "$dir/release" https://raw.githubusercontent.com/sunbroke555/OpenWrt-UU/main/files/etc/uu-release ||
+	fail "Cannot check plugin updates"
+# The downloaded manifest is data. Never execute it as a shell script.
+version=$(sed -n 's/^UU_VERSION=//p' "$dir/release")
+hash=$(sed -n 's/^UU_SHA256=//p' "$dir/release")
+echo "$version" | awk 'NR != 1 || !/^v[0-9]+\.[0-9]+\.[0-9]+$/ {exit 1}' || fail "Invalid version"
+echo "$hash" | awk 'NR != 1 || length != 64 || !/^[0-9a-f]+$/ {exit 1}' || fail "Invalid hash"
+if [ "$version" = "$UU_VERSION" ]; then
+	[ "$hash" = "$UU_SHA256" ] || fail "Unexpected hash change"
+	logger -t uu "Already current: $version"
+	exit 0
+fi
+awk -v new="${version#v}" -v old="${UU_VERSION#v}" 'BEGIN {
+	split(new,a,"[.]"); split(old,b,"[.]")
+	for(i=1;i<=3;i++) if(a[i]+0!=b[i]+0) exit (a[i]+0<b[i]+0)
+	exit 1
+}' || fail "Downgrade refused"
+pidof uuplugin >/dev/null || fail "Start the current plugin before upgrading"
+wget -q -T 25 -O "$dir/plugin" "https://uurouter.gdl.netease.com/uuplugin/openwrt-x86_64/$version/uu.tar.gz" ||
+	fail "Download failed"
+echo "$hash  $dir/plugin" | sha256sum -c - >/dev/null || fail "Invalid plugin digest"
+cp "$dir/plugin" "$cache/$version.tar.gz.new"
+mv "$cache/$version.tar.gz.new" "$cache/$version.tar.gz"
+cp /etc/uu-release /etc/uu-release.prev
+printf 'UU_VERSION=%s\nUU_SHA256=%s\n' "$version" "$hash" >/etc/uu-release.new
+mv /etc/uu-release.new /etc/uu-release
+if /etc/init.d/uu restart && sleep 6 && pidof uuplugin >/dev/null; then
+	logger -t uu "Updated to $version"
+	rm -f /etc/uu-release.prev "$cache/$UU_VERSION.tar.gz"
+else
+	mv /etc/uu-release.prev /etc/uu-release
+	/etc/init.d/uu restart
+	fail "Plugin failed, restored $UU_VERSION"
+fi

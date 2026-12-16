@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 root=$PWD
-version=${1:-25.12.6}
+version=${1:-$(head -1 versions)}
 scripts/prepare "$version"
 builder=${UU_CACHE:-$root/work}/$version
 overlay=$(mktemp -d)
@@ -18,13 +18,14 @@ sed -i -e 's/^CONFIG_GRUB_TITLE=.*/CONFIG_GRUB_TITLE="OpenWrt-UU"/' \
     -e 's/^CONFIG_TARGET_ROOTFS_PARTSIZE=.*/CONFIG_TARGET_ROOTFS_PARTSIZE=64/' \
     -e '/^CONFIG_TARGET_ROOTFS_\(SQUASHFS\|TARGZ\)=y/d' "$builder/.config"
 # apk can emit multiple space-separated tags on the ABI line.
-if [[ $version == 25.12.6 ]]; then
+if grep -q "grep openwrt:abiversion" "$builder/Makefile"; then
     sed -i 's/| grep openwrt:abiversion |/| xargs -n1 | grep "^openwrt:abiversion=" |/' "$builder/Makefile"
 fi
 packages="qemu-ga kmod-tun kmod-nfnetlink kmod-nf-conntrack-netlink ca-bundle -ppp -ppp-mod-pppoe -odhcp6c -odhcpd-ipv6only"
 if [[ ${WEB:-1} == 1 ]]; then
-    cp -a web/. "$overlay/"
-    packages+=" uhttpd"
+    (cd console && CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$overlay/usr/sbin/uu-console" .)
+else
+    rm "$overlay/etc/init.d/uu-console"
 fi
 make -C "$builder" image PROFILE=generic FILES="$overlay" PACKAGES="$packages"
 out=$root/dist/$version
