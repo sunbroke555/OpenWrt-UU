@@ -1,0 +1,7 @@
+config uhttpd 'main'
+	list listen_http '127.0.0.1:8080'
+	option home '/www'
+	option cgi_prefix '/cgi-bin'
+	option no_dirlists '1'
+	option max_requests '2'
+	option script_timeout '10'

@@ -1,0 +1,4 @@
+#!/bin/sh
+set -e
+uci set system.@system[0].hostname='OpenWrt-UU'
+uci commit system

@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+. /etc/uu-release
+case "${1:-status}" in
+	status)
+		echo "UU $UU_VERSION"
+		ip -4 -o addr show | awk '$2=="br-lan" || $2=="eth0" {print $2, $4}'
+		if pidof uuplugin >/dev/null; then echo running; else echo stopped; exit 1; fi ;;
+	restart|start|stop) /etc/init.d/uu "$1" ;;
+	log) logread -e 'uu:' ;;
+	*) echo "Usage: uuctl [status|start|stop|restart|log]" >&2; exit 2 ;;
+esac

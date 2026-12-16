@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+. /etc/uu-release
+umask 077
+cache=/usr/sbin/uu
+mkdir -p "$cache" /tmp/uu
+cd /tmp/uu
+for dev in eth0 br-lan; do
+	ip -4 addr show dev "$dev" | grep -q 'inet ' || exit 1
+done
+
+verify() {
+	echo "$UU_SHA256  $1" | sha256sum -c - >/dev/null 2>&1
+}
+
+archive="$cache/$UU_VERSION.tar.gz"
+if ! verify "$archive"; then
+	logger -t uu "Downloading $UU_VERSION"
+	tmp="$archive.part"
+	trap 'rm -f "$tmp"' EXIT
+	wget -T 25 -q -O "$tmp" "https://uurouter.gdl.netease.com/uuplugin/openwrt-x86_64/$UU_VERSION/uu.tar.gz" || {
+		logger -t uu 'Download failed, retrying in 20s'
+		exit 1
+	}
+	verify "$tmp" || { logger -t uu 'SHA-256 mismatch, refusing to start'; exit 1; }
+	mv "$tmp" "$archive"
+fi
+tar -xzf "$archive"
+logger -t uu "Starting $UU_VERSION"
+exec /tmp/uu/uuplugin /tmp/uu/uu.conf

@@ -1,0 +1,20 @@
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+	option ipaddr '127.0.0.1'
+	option netmask '255.0.0.0'
+
+config interface 'wan'
+	option device 'eth0'
+	option proto 'dhcp'
+
+config device
+	option type 'bridge'
+	option name 'br-lan'
+	list ports 'eth1'
+
+config interface 'lan'
+	option device 'br-lan'
+	option proto 'dhcp'
+	option defaultroute '0'
+	option peerdns '0'

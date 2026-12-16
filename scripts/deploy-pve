@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Run on the PVE host. Never replace or change an existing VM.
+set -euo pipefail
+vmid=${1:?Usage: deploy-pve VMID image.img.gz [bridge] [storage]}
+image=${2:?missing firmware}
+bridge=${3:-vmbr0}
+storage=${4:-local-lvm}
+[[ $vmid =~ ^[1-9][0-9]{2,8}$ && $bridge =~ ^[a-zA-Z0-9_-]+$ && $storage =~ ^[a-zA-Z0-9_-]+$ ]] || exit 2
+pvesh get /cluster/nextid --vmid "$vmid" >/dev/null
+test -d "/sys/class/net/$bridge/bridge"
+cd "$(dirname "$image")"
+image=$(basename "$image")
+[[ $image =~ ^openwrt-[0-9.]+-x86-64-generic-ext4-combined-efi.img.gz$ ]] || exit 2
+awk -v f="$image" '$2==f {print $1 "  " f}' SHA256SUMS | sha256sum -c -
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+gzip -dc "$image" > "$tmp/uu.img"
+qm create "$vmid" --name "openwrt-uu-$vmid" --memory 512 --cores 1 --cpu host \
+    --machine q35 --bios ovmf --ostype l26 --agent enabled=1 --serial0 socket \
+    --net0 "virtio,bridge=$bridge" --net1 "virtio,bridge=$bridge" \
+    --scsihw virtio-scsi-single --efidisk0 "$storage:0,efitype=4m,pre-enrolled-keys=0"
+qm disk import "$vmid" "$tmp/uu.img" "$storage" --target-disk scsi0 --format raw
+qm set "$vmid" --boot order=scsi0
+qm start "$vmid"
+echo "Started $vmid. Check with: qm guest exec $vmid -- uuctl status"

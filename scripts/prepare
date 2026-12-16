@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=${1:?missing version}
+archive=openwrt-imagebuilder-$version-x86-64.Linux-x86_64.tar.zst
+checksum=$(awk -v file="$archive" '$2==file {print $1}' builders.sha256)
+[[ $checksum ]] || { echo "Unknown version $version" >&2; exit 1; }
+cache=${UU_CACHE:-$PWD/work}
+mkdir -p "$cache"
+cd "$cache"
+if [[ ! -f $archive ]]; then
+    curl --fail --location --retry 4 --retry-all-errors --max-time 300 --silent --show-error \
+        "https://downloads.openwrt.org/releases/$version/targets/x86/64/$archive" -o "$archive.part"
+    echo "$checksum  $archive.part" | sha256sum -c -
+    mv "$archive.part" "$archive"
+fi
+echo "$checksum  $archive" | sha256sum -c -
+mkdir -p "$version"
+tar --zstd -xf "$archive" -C "$version" --strip-components=1

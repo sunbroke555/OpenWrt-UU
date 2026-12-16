@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>OpenWrt-UU 控制台</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f8;color:#192632;font:15px/1.6 system-ui,sans-serif}
+main{max-width:790px;margin:auto;padding:6vh 20px}
+header,section,footer{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{font-size:18px;letter-spacing:-.3px}
+svg{vertical-align:middle;margin-right:10px}
+small,dt,footer{font-size:13px;color:#576a7a}
+article{background:#fff;border:1px solid #dfe5ea;border-radius:18px;padding:clamp(20px,4vw,36px);margin:25px 0}
+h1{font-size:26px;letter-spacing:-1px;margin:0 0 4px}
+h1:before{content:"";display:inline-block;background:#c17c27;width:11px;height:11px;border-radius:50%;margin:0 12px 3px 0}
+.on:before{background:#16836d}
+button{font:inherit;cursor:pointer;border:1px solid #cfd7de;color:#192632;background:white;border-radius:9px;padding:8px 16px}
+button:hover{background:#edf4f6}button:disabled{opacity:.6;cursor:wait}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:22px;margin:26px 0;padding-top:24px;border-top:1px solid #e1e6ea}
+dd{font:600 17px/1.8 ui-monospace,monospace;margin:0}
+p{margin:0;background:#eef6f5;padding:14px 16px;border-radius:9px;color:#22584e;font-size:14px}
+h2{font-size:16px}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#cbdce5;background:#162531;padding:20px;border-radius:12px;font:13px/1.9 ui-monospace,monospace}
+</style>
+<main>
+<header><strong><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#176858"/><path d="M7 9v10a5 5 0 0 0 10 0V9m-2 0v10a5 5 0 0 0 10 0V9" fill="none" stroke="white" stroke-width="3"/></svg>OpenWrt-UU</strong><small id="firmware"></small></header>
+<article>
+<section><div><h1 id="state" aria-live="polite">正在读取状态</h1><small id="version"></small></div><button disabled>重启插件</button></section>
+<dl><div><dt>绑定网关 · br-lan</dt><dd id="lan">—</dd></div><div><dt>出口地址 · eth0</dt><dd id="wan">—</dd></div><div><dt>设备 SN</dt><dd id="sn">—</dd></div></dl>
+<p>在 UU 主机加速 App 添加路由器时，使用上方的绑定网关。实际加速状态请在 App 内查看。</p>
+</article>
+<h2>插件启动日志</h2><pre id="logs">正在读取日志…</pre>
+<footer><span>每 5 秒刷新</span><span id="updated"></span></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id), button=document.querySelector('button')
+let busy=false
+async function refresh(restart=false){
+ if(busy)return
+ busy=true
+ button.disabled=true
+ try{
+  const r=await fetch('/cgi-bin/uu'+(restart?'?restart':''),restart?{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}:{})
+  if(!r.ok)throw Error()
+  const d=await r.json()
+  for(const id of ['lan','wan','sn','logs'])el(id).textContent=d[id]||'—'
+  el('firmware').textContent='OpenWrt '+d.firmware
+  el('version').textContent='网易 UU · '+d.version
+  el('state').textContent=d.running?'插件运行中':'插件未运行'
+  el('state').className=d.running?'on':''
+  el('updated').textContent='更新于 '+new Date().toLocaleTimeString()
+  button.disabled=false
+ }catch{
+  el('state').textContent=restart?'重启请求失败':'无法读取状态'
+  el('state').className=''
+  el('updated').textContent='请检查 SSH 隧道'
+ }finally{busy=false}
+}
+button.onclick=()=>{if(confirm('重启会中断正在进行的加速，继续吗？'))refresh(true)}
+refresh()
+setInterval(()=>refresh(),5000)
+</script>
+</html>

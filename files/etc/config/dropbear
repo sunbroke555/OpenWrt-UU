@@ -1,0 +1,5 @@
+config dropbear 'main'
+	option PasswordAuth 'off'
+	option RootPasswordAuth 'off'
+	option Interface 'lan'
+	option Port '22'
