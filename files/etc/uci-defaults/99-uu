@@ -1,4 +1,13 @@
 #!/bin/sh
 set -e
 uci set system.@system[0].hostname='OpenWrt-UU'
+# 24.10 uses UTC without a zone name. 25.12 uses GMT0 with UTC.
+tz=$(uci -q get system.@system[0].timezone || true)
+zone=$(uci -q get system.@system[0].zonename || true)
+case "$tz:$zone" in
+    UTC:|GMT0:UTC)
+        uci set system.@system[0].timezone='CST-8'
+        uci set system.@system[0].zonename='Asia/Shanghai'
+        ;;
+esac
 uci commit system

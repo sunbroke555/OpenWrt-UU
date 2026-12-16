@@ -24,6 +24,12 @@ def port():
         return s.getsockname()[1]
 
 
+def check_timezone(shell):
+    zone = shell("uci get system.@system[0].timezone; uci get system.@system[0].zonename; date +%z")
+    assert zone.splitlines() == ["CST-8", "Asia/Shanghai", "+0800"], zone
+    print("PASS Beijing time (UTC+8)", flush=True)
+
+
 def check_firewall(shell):
     assert shell("/etc/init.d/firewall enabled || echo disabled") == "disabled"
     assert shell("cat /proc/sys/net/ipv4/ip_forward") == "1"
@@ -169,6 +175,7 @@ def web_test(shell, https, ssh, tmp, lan_port, peer_port):
             else:
                 raise RuntimeError("Upgrade did not come back")
             request("/login", dict(login, password=new_password), 204)
+            check_timezone(shell)
             check_firewall(shell)
             print("PASS firmware boot, TLS identity and password preservation", flush=True)
             return status
@@ -269,6 +276,7 @@ def check(archive, tmp):
                 time.sleep(2)
             print(archive.name, shell("uuctl status; uuctl log"), flush=True)
             assert shell("uci get dropbear.main.PasswordAuth") == "off"
+            check_timezone(shell)
             check_dns(shell, dns)
             status = web_test(shell, https, ssh, tmp, lan_port, peer_port)
             if os.getenv("UU_FLASH_TEST") == "1" and os.getenv("UU_ADMIN_TEST"):
