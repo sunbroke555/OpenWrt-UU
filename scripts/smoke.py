@@ -26,7 +26,6 @@ def port():
 def web_test(shell, https, ssh, tmp):
     setup = shell("uuctl setup")
     fingerprint = re.search(r"SHA-256: ([0-9A-F]+)", setup)[1]
-    pin = setup.split()[-1]
     password = secrets.token_hex(14)
     login = dict(username="root", password=password)
     cookie = ""
@@ -53,9 +52,10 @@ def web_test(shell, https, ssh, tmp):
 
     assert json.loads(request("/status")) == {"setup": True, "authenticated": False}
     request("/restart", {}, 401)
-    request("/setup", dict(login, code="invalid"), 401)
-    request("/setup", dict(login, code=pin), 204)
-    request("/setup", dict(login, code=pin), 409)
+    request("/setup", dict(login, password="short"), 400)
+    request("/setup", login, 403, origin="https://other.invalid")
+    request("/setup", login, 204)
+    request("/setup", login, 409)
     request("/restart", {}, 403, origin="https://other.invalid")
     status = json.loads(request("/status"))
     assert status["authenticated"]

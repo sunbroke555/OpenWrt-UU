@@ -170,13 +170,6 @@ func main() {
 			log.Fatal("请等待 LAN 和管理服务就绪")
 		}
 		fmt.Printf("https://%s/\nSHA-256: %X\n", ip, sha256.Sum256(pair.Certificate[0]))
-		if hash, e := shadow(); e == nil && hash == "" {
-			pin := token(8)
-			if err = os.WriteFile(pinFile, []byte(pin), 0600); err != nil {
-				log.Fatal(err)
-			}
-			fmt.Println("配对码（10 分钟有效）", pin)
-		}
 		return
 	}
 	for {

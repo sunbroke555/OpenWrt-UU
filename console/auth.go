@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -19,7 +18,6 @@ import (
 )
 
 const cookieName = "__Host-uu"
-const pinFile = "/var/run/uu-setup"
 const ttl = time.Hour
 
 func token(n int) string {
@@ -73,7 +71,7 @@ func enableSSH(ctx context.Context) error {
 	return exec.CommandContext(ctx, "/etc/init.d/dropbear", "restart").Run()
 }
 
-type credentials struct{ Username, Password, Code string }
+type credentials struct{ Username, Password string }
 type session struct {
 	hash    string
 	expires time.Time
@@ -117,11 +115,7 @@ func (a *auth) login(ctx context.Context, w http.ResponseWriter, c credentials, 
 		return
 	}
 	valid := c.Username == "root" && len(c.Password) <= 128 && !strings.ContainsAny(c.Password, "\x00\r\n")
-	if setup {
-		pin, err := os.ReadFile(pinFile)
-		st, statErr := os.Stat(pinFile)
-		valid = valid && err == nil && statErr == nil && len(pin) == 16 && time.Since(st.ModTime()) >= 0 && time.Since(st.ModTime()) < 10*time.Minute && subtle.ConstantTimeCompare(pin, []byte(strings.TrimSpace(c.Code))) == 1
-	} else {
+	if !setup {
 		valid = valid && validPassword(hash, c.Password)
 	}
 	if !valid {
@@ -130,7 +124,7 @@ func (a *auth) login(ctx context.Context, w http.ResponseWriter, c credentials, 
 			a.blocked = now.Add(time.Minute)
 			a.failures = 0
 		}
-		http.Error(w, "账户、密码或配对码无效", 401)
+		http.Error(w, "账户或密码无效", 401)
 		return
 	}
 	if setup {
@@ -142,7 +136,6 @@ func (a *auth) login(ctx context.Context, w http.ResponseWriter, c credentials, 
 			http.Error(w, "设置失败，请检查系统账户并刷新", 500)
 			return
 		}
-		os.Remove(pinFile)
 		hash, err = shadow()
 		if err != nil || enableSSH(ctx) != nil {
 			http.Error(w, "密码已保存，请在控制台检查 SSH 配置", 500)

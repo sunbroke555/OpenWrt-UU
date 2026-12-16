@@ -32,8 +32,6 @@ input[readonly]{background:#f5f7f9}
 form button{margin:24px 0 0;background:#176858;color:white;width:100%;font-weight:600}
 form button:hover{background:#105447}
 form h1:before{display:none}
-form p{margin-top:16px;font-size:13px}
-code{overflow-wrap:anywhere}
 #message{color:#942c17;background:#fff1ed}
 #logout{border:none;background:transparent;padding:3px 6px}
 nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -46,10 +44,6 @@ nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 <h1 id="title">登录管理页</h1>
 <small id="hint">使用 OpenWrt 系统密码</small>
 <label for="user">账户</label><input id="user" value="root" autocomplete="username" readonly>
-<div id="pairing" hidden>
-<p>在虚拟机控制台运行 <code>uuctl setup</code>，先核对证书指纹，再输入 10 分钟内有效的配对码。设置后即可使用相同密码登录 SSH。</p>
-<label for="code">一次性配对码</label><input id="code" autocomplete="one-time-code" autocapitalize="none" maxlength="16" spellcheck="false">
-</div>
 <label for="pass">密码</label><input id="pass" type="password" required autocomplete="current-password" maxlength="128">
 <div id="repeat" hidden><label for="confirm">再次输入密码</label><input id="confirm" type="password" autocomplete="new-password"></div>
 <button type="submit" id="submit">登录</button>
@@ -83,11 +77,11 @@ async function refresh(){
  if(!d.authenticated){
   setup=d.setup
   for(const id of ['lan','sn','logs','version','wan','firmware'])el(id).textContent=''
-  el('pairing').hidden=el('repeat').hidden=!setup
-  el('confirm').required=el('code').required=setup
+  el('repeat').hidden=!setup
+  el('confirm').required=setup
   el('pass').autocomplete=setup?'new-password':'current-password'
   el('title').textContent=setup?'设置管理员密码':'登录管理页'
-  el('hint').textContent=setup?'至少 12 个字符，最多 128 字节':'使用 OpenWrt 系统密码'
+  el('hint').textContent=setup?'管理页与 SSH 共用此密码，至少 12 个字符，最多 128 字节':'使用 OpenWrt 系统密码'
   el('submit').textContent=setup?'设置密码并登录':'登录'
   return
  }
@@ -121,7 +115,7 @@ el('auth').onsubmit=e=>{
  e.preventDefault()
  const password=el('pass').value
  if(setup&&password!==el('confirm').value)return message('两次输入的密码不一致')
- run(setup?'setup':'login',{username:'root',code:el('code').value,password})
+ run(setup?'setup':'login',{username:'root',password})
 }
 el('logout').onclick=()=>run('logout',{})
 el('restart').onclick=()=>{if(confirm('重启会中断正在进行的加速，继续吗？'))run('restart',{})}
