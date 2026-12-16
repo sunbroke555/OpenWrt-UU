@@ -24,6 +24,29 @@ func count(s string) uint64 {
 	return n
 }
 
+// interfaceCounters omits missing interfaces so a stopped tunnel has no stale totals.
+func interfaceCounters(root string) (map[string][2]uint64, uint64) {
+	interfaces := map[string][2]uint64{}
+	var tunnelID uint64
+	for _, dev := range []string{"eth0", "br-lan", "tun163"} {
+		base := root + "/" + dev + "/"
+		if dev == "tun163" {
+			tunnelID = count(read(base + "ifindex"))
+			if tunnelID == 0 {
+				continue
+			}
+		}
+		rx := read(base + "statistics/rx_bytes")
+		tx := read(base + "statistics/tx_bytes")
+		if dev == "tun163" && (rx == "" || tx == "" || count(read(base+"ifindex")) != tunnelID) {
+			tunnelID = 0
+			continue
+		}
+		interfaces[dev] = [2]uint64{count(rx), count(tx)}
+	}
+	return interfaces, tunnelID
+}
+
 func stats() map[string]any {
 	var total, idle, mem, available uint64
 	cpu, _, _ := strings.Cut(read("/proc/stat"), "\n")
@@ -51,18 +74,15 @@ func stats() map[string]any {
 	_ = syscall.Statfs("/", &fs)
 	var uptime float64
 	fmt.Sscan(read("/proc/uptime"), &uptime)
-	interfaces := map[string][2]uint64{}
-	for _, dev := range []string{"eth0", "br-lan"} {
-		base := "/sys/class/net/" + dev + "/statistics/"
-		interfaces[dev] = [2]uint64{count(read(base + "rx_bytes")), count(read(base + "tx_bytes"))}
-	}
-	return map[string]any{"ticks": total, "idle": idle, "memory": mem, "available": available, "disk": fs.Blocks * uint64(fs.Bsize), "used": (fs.Blocks - fs.Bfree) * uint64(fs.Bsize), "uptime": uptime, "interfaces": interfaces}
+	interfaces, tunnelID := interfaceCounters("/sys/class/net")
+	return map[string]any{"ticks": total, "idle": idle, "memory": mem, "available": available, "disk": fs.Blocks * uint64(fs.Bsize), "used": (fs.Blocks - fs.Bfree) * uint64(fs.Bsize), "uptime": uptime, "interfaces": interfaces, "tunnelID": tunnelID}
 }
 
 type device struct {
-	IP   string
-	MAC  string
-	Rule bool
+	IP     string
+	MAC    string
+	Rule   bool
+	Tables int
 }
 
 var ruleIP = regexp.MustCompile(`\bXU_ACC_DEVICE_([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(?:_|\s|$)`)
@@ -88,6 +108,7 @@ func devices(arp, tables string) []device {
 		d := m[match[1]]
 		d.IP = match[1]
 		d.Rule = true
+		d.Tables++
 		m[d.IP] = d
 	}
 	list := make([]device, 0, len(m))

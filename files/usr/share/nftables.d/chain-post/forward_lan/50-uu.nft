@@ -1,0 +1,2 @@
+# Existing return traffic is handled by fw4 connection tracking.
+iifname "br-lan" oifname "tun163" ct state new counter accept comment "OpenWrt-UU: LAN to UU tunnel"

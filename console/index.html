@@ -57,6 +57,9 @@ small{overflow-wrap:anywhere}
 .row button{padding:6px 10px;font-size:13px}
 .row strong{font:600 16px ui-monospace,monospace}
 .row small{display:block}
+.tunnel{border-top:1px solid #e1e6ea;padding-top:18px}
+.tunnel small,#tunnelTotals{display:block;margin-top:6px}
+.tunnel button{font-size:14px}
 #pending{background:#fff4db;padding:16px;border-radius:12px}
 #pending nav{margin-top:10px}
 #pending button{font-size:14px}
@@ -99,8 +102,9 @@ summary+pre{max-height:290px;overflow:auto}
 <div id="home" class="pane">
 <article>
 <section><div><h1 id="state" aria-live="polite">正在读取状态</h1><small id="version"></small></div><nav><button id="start">启动插件</button><button id="stop">停止插件</button><button id="restart">重启插件</button><button id="update">检查并更新</button></nav></section>
-<dl><div><dt>绑定网关 · br-lan</dt><dd id="lan">—</dd></div><div><dt>出口地址 · eth0</dt><dd id="wan">—</dd></div><div><dt>设备 SN</dt><dd id="sn">—</dd></div></dl>
-<p id="ruleSummary">正在检查 UU 设备规则…</p>
+<dl><div><dt>绑定网关 · br-lan</dt><dd id="lan">—</dd></div><div><dt>出口地址 · eth0</dt><dd id="wan">—</dd></div><div><dt>LAN MAC</dt><dd id="sn">—</dd></div></dl>
+<section class="tunnel"><div><strong id="tunnelState">正在读取隧道…</strong><small id="ruleSummary">正在检查设备规则…</small></div>
+<button id="seeDevices">查看设备</button></section>
 </article>
 <article>
 <section><h2>系统资源</h2><small id="uptime"></small></section>
@@ -109,7 +113,7 @@ summary+pre{max-height:290px;overflow:auto}
 <div><dt>内存</dt><dd id="ram">—</dd><meter id="ramBar" max="100"></meter><small id="ramInfo"></small></div>
 <div><dt>系统盘</dt><dd id="disk">—</dd><meter id="diskBar" max="100"></meter><small id="diskInfo"></small></div>
 </dl>
-<section class="traffic"><h2>实时流量</h2><select id="iface" aria-label="流量网卡"><option value="eth0">出口 · eth0</option><option value="br-lan">内网 · br-lan</option></select></section>
+<section class="traffic"><h2>实时流量</h2><select id="iface" aria-label="流量网卡"><option value="eth0">出口 · eth0</option><option value="br-lan">内网 · br-lan</option><option id="tunChoice" value="tun163" hidden>UU · tun163</option></select></section>
 <section id="speed"><strong class="down" id="rx">接收 —</strong><strong class="up" id="tx">发送 —</strong><small id="scale"></small></section>
 <svg id="chart" aria-label="最近 60 秒的网络吞吐量" viewBox="0 0 600 120" preserveAspectRatio="none"><polyline id="rxPath" fill="none" stroke="#12816c" stroke-width="2" vector-effect="non-scaling-stroke"/><polyline id="txPath" fill="none" stroke="#4766b9" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
 <section><small id="totals"></small><small>最近 60 秒</small></section>
@@ -118,8 +122,9 @@ summary+pre{max-height:290px;overflow:auto}
 <div id="clients" class="pane" hidden>
 <article><section><h2>UU 加速设备</h2><button id="scan">刷新设备</button></section>
 <p id="binding"></p>
+<small id="tunnelTotals"></small>
 <div id="accelerated"></div>
-<small>按插件下发的设备规则识别。账号绑定、游戏名称和游戏延迟请在 UU 主机加速 App 查看。</small>
+<small>隧道流量为所有设备合计。账号绑定、游戏名称和游戏延迟请在 UU 主机加速 App 查看。</small>
 </article>
 <article><h2>局域网设备</h2><small>来自 br-lan 邻居表，可能包含已离线设备。测量的是本机到设备的 ICMP 往返时间。</small><div id="peers"></div></article>
 </div>
@@ -176,24 +181,45 @@ function chart(){
  const dev=el('iface').value
  const down=dev==='eth0'?'下载':'接收'
  const up=dev==='eth0'?'上传':'发送'
- const rows=samples.map(d=>d[dev]), current=rows.at(-1)
+ const series=samples.filter(d=>d[dev])
+ const rows=series.map(d=>d[dev]), current=rows.at(-1)
  const scale=Math.max(1024,...rows.flat())
  for(const [i,key] of ['rx','tx'].entries()){
   text(key,(i?up:down)+' '+(current?fmt(current[i])+'/s':'—'))
-  el(key+'Path').setAttribute('points',samples.map((v,j)=>(600-(last.uptime-v.time)*10)+','+(118-116*rows[j][i]/scale)).join(' '))
+  el(key+'Path').setAttribute('points',series.map((v,j)=>(600-(last.uptime-v.time)*10)+','+(118-116*rows[j][i]/scale)).join(' '))
  }
  text('scale','量程 '+fmt(scale)+'/s')
  text('totals','接口累计接收 '+fmt(last.interfaces[dev][0])+' · 发送 '+fmt(last.interfaces[dev][1]))
 }
+function showTunnel(d){
+ const bytes=d?.interfaces?.tun163
+ el('tunChoice').hidden=!bytes
+ if(!bytes&&el('iface').value==='tun163')el('iface').value='eth0'
+ let status=d?'未检测到 UU 隧道':'隧道状态暂不可用'
+ if(bytes){
+  const [rx,tx]=bytes
+  status='tun163 · '+(rx&&tx?'已有双向流量':tx?'已发送，尚未收到回包':rx?'已接收，尚未发送':'等待流量')
+ }
+ text('tunnelState',status)
+ text('tunnelTotals',status+(bytes?' · 累计接收 '+fmt(bytes[0])+'，发送 '+fmt(bytes[1]):''))
+}
+el('seeDevices').onclick=()=>selectPane('clients')
 async function sample(){
- if(busy||el('dashboard').hidden||selected!=='home'||document.hidden)return
+ if(busy||el('dashboard').hidden||!['home','clients'].includes(selected)||document.hidden)return
  try{
   const d=await request('stats')
+  if(el('dashboard').hidden)return
+  showTunnel(d)
+  if(!last||d.uptime<last.uptime)samples=[]
+  if(last?.tunnelID!==d.tunnelID)for(const v of samples)delete v.tun163
   if(last&&d.uptime>last.uptime&&d.ticks>last.ticks){
    const sec=d.uptime-last.uptime
    rate('cpu',Math.max(0,100*(1-(d.idle-last.idle)/(d.ticks-last.ticks))))
    const point={time:d.uptime}
    for(const key of ['eth0','br-lan'])point[key]=d.interfaces[key].map((n,i)=>Math.max(0,n-last.interfaces[key][i])/sec)
+   if(d.tunnelID&&d.tunnelID===last.tunnelID){
+    point.tun163=d.interfaces.tun163.map((n,i)=>Math.max(0,n-last.interfaces.tun163[i])/sec)
+   }
    if(sec>8)samples=[]
    samples.push(point)
    samples=samples.filter(x=>d.uptime-x.time<60)
@@ -204,7 +230,7 @@ async function sample(){
   }
   text('uptime','运行 '+Math.floor(d.uptime/86400)+' 天 '+Math.floor(d.uptime/3600)%24+' 时 '+Math.floor(d.uptime/60)%60+' 分')
   chart()
- }catch{last=null;text('cpu','—')}
+ }catch{last=null;showTunnel(null);text('cpu','—')}
 }
 el('iface').onchange=()=>{if(last)chart()}
 async function measure(ip,button){
@@ -221,7 +247,7 @@ async function clients(){
  const data=await request('devices')
  const active=data.devices.filter(d=>d.Rule)
  const info=data.rules?'检测到 '+active.length+' 台设备有 UU 加速规则':'暂时无法读取 UU 设备规则'
- text('ruleSummary',info+'。插件运行不代表游戏已加速。')
+ text('ruleSummary',info+(active.length?' · '+active.slice(0,2).map(d=>d.IP).join('、')+(active.length>2?' 等':''):''))
  if(data.gateway){
   text('gateway',data.gateway)
   el('testgw').onclick=()=>measure(data.gateway,el('testgw'))
@@ -238,6 +264,11 @@ async function clients(){
    name.textContent=d.IP
    mac.textContent=d.MAC||'未获取 MAC'
    id.append(name,mac)
+   if(d.Rule){
+    const count=document.createElement('small')
+    count.textContent=d.Tables+' 张 UU 规则表'
+    id.append(count)
+   }
    const btn=document.createElement('button')
    btn.textContent=latencies[d.IP]||'测延迟'
    btn.onclick=()=>measure(d.IP,btn)
@@ -369,7 +400,7 @@ async function refresh(){
  el('dashboard').hidden=el('logout').hidden=!d.authenticated
  if(!d.authenticated){
   setup=d.setup
-  netLoaded=false;last=null;samples=[];latencies={}
+  netLoaded=false;last=null;samples=[];latencies={};showTunnel(null)
   el('pw').reset();el('upload').reset()
   stage(null);notify();selectPane('home')
   for(const id of ['lan','sn','logs','version','wan','firmware'])el(id).textContent=''

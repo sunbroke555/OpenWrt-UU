@@ -1,4 +1,4 @@
-"""Boot a throwaway copy with two user-mode networks on a Linux KVM host."""
+"""Boot a throwaway copy with isolated LAN and simulated tunnel on a Linux KVM host."""
 import base64
 import hashlib
 import http.client
@@ -24,7 +24,39 @@ def port():
         return s.getsockname()[1]
 
 
-def web_test(shell, https, ssh, tmp):
+def check_tunnel(shell, request, lan_port):
+    """Send a real LAN SYN toward a stand-in for the dynamically created UU interface."""
+    assert shell("fw4 check && echo ok").endswith("ok")
+    assert "policy drop" in shell("nft list chain inet fw4 forward")
+    assert "tun163" not in json.loads(request("/stats"))["interfaces"]
+    setup = shell("""exec 2>&1
+set -e
+ip link set dev eth2 down
+ip link set dev eth2 name tun163
+ip link set dev tun163 up
+ip addr add 10.0.4.15/24 dev tun163
+nft add table ip uutest
+nft 'add chain ip uutest preroute { type nat hook prerouting priority -105; policy accept; }'
+nft 'add rule ip uutest preroute iifname "br-lan" tcp dport 48080 dnat to 10.0.4.2:48080'
+echo ready""")
+    assert setup.endswith("ready"), setup
+    try:
+        stats = json.loads(request("/stats"))
+        assert stats["tunnelID"] > 0 and "tun163" in stats["interfaces"]
+        with socket.create_connection(("127.0.0.1", lan_port), timeout=5):
+            for _ in range(20):
+                rules = shell("nft list chain inet fw4 forward_lan")
+                if re.search(r'iifname "br-lan" oifname "tun163" ct state new counter packets [1-9]\d* bytes \d+ accept', rules):
+                    break
+            else:
+                raise AssertionError(rules)
+    finally:
+        shell("nft delete table ip uutest; ip addr flush dev tun163; ip link set dev tun163 down; ip link set dev tun163 name eth2")
+    assert "tun163" not in json.loads(request("/stats"))["interfaces"]
+    print("PASS LAN forwarding to simulated UU tunnel and tunnel stats", flush=True)
+
+
+def web_test(shell, https, ssh, tmp, lan_port):
     setup = shell("uuctl setup")
     fingerprint = re.search(r"SHA-256: ([0-9A-F]+)", setup)[1]
     password = secrets.token_hex(14)
@@ -73,6 +105,7 @@ def web_test(shell, https, ssh, tmp):
     assert result.stdout.strip() == "0", result.stderr
     assert json.loads(request("/stats"))["disk"] > 0
     assert isinstance(json.loads(request("/devices"))["devices"], list)
+    check_tunnel(shell, request, lan_port)
     network = json.loads(request("/network"))
     assert network["LAN"]["Mode"] == "dhcp"
     request("/network", {"Network": {"LAN": {"Mode": "invalid"}}}, 400)
@@ -165,13 +198,14 @@ def check(archive, tmp):
         unpack.check_returncode()
     channel = tmp / "agent"
     bios = os.getenv("OVMF", "/usr/share/edk2/x64/OVMF.4m.fd")
-    https, ssh, dns = port(), port(), port()
+    https, ssh, dns, lan_port = port(), port(), port(), port()
     cmd = [
         "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "512",
         "-machine", "q35", "-bios", bios, "-display", "none", "-serial", f"file:{tmp}/serial",
         "-drive", f"file={disk},if=virtio,format=raw",
         "-nic", "user,model=virtio-net-pci,net=10.0.2.0/24",
-        "-nic", f"user,model=virtio-net-pci,net=10.0.3.0/24,restrict=on,hostfwd=tcp:127.0.0.1:{https}-:443,hostfwd=tcp:127.0.0.1:{ssh}-:22,hostfwd=tcp:127.0.0.1:{dns}-:53",
+        "-nic", f"user,model=virtio-net-pci,net=10.0.3.0/24,restrict=on,hostfwd=tcp:127.0.0.1:{https}-:443,hostfwd=tcp:127.0.0.1:{ssh}-:22,hostfwd=tcp:127.0.0.1:{dns}-:53,hostfwd=tcp:127.0.0.1:{lan_port}-:48080",
+        "-nic", "user,model=virtio-net-pci,net=10.0.4.0/24,restrict=on",
         "-device", "virtio-serial", "-chardev", f"socket,id=agent,path={channel},server=on,wait=off",
         "-device", "virtserialport,chardev=agent,name=org.qemu.guest_agent.0",
     ]
@@ -226,7 +260,7 @@ def check(archive, tmp):
             print(archive.name, shell("uuctl status; uuctl log"), flush=True)
             assert shell("uci get dropbear.main.PasswordAuth") == "off"
             check_dns(shell, dns)
-            status = web_test(shell, https, ssh, tmp)
+            status = web_test(shell, https, ssh, tmp, lan_port)
             if os.getenv("UU_FLASH_TEST") == "1" and os.getenv("UU_ADMIN_TEST"):
                 return
             assert status["running"] and status["logs"], status
