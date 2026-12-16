@@ -24,39 +24,48 @@ def port():
         return s.getsockname()[1]
 
 
-def check_tunnel(shell, request, lan_port):
-    """Send a real LAN SYN toward a stand-in for the dynamically created UU interface."""
-    assert shell("fw4 check && echo ok").endswith("ok")
-    assert "policy drop" in shell("nft list chain inet fw4 forward")
-    assert "tun163" not in json.loads(request("/stats"))["interfaces"]
+def check_firewall(shell):
+    assert shell("/etc/init.d/firewall enabled || echo disabled") == "disabled"
+    assert shell("cat /proc/sys/net/ipv4/ip_forward") == "1"
+    assert shell("nft list tables && echo ok").endswith("ok")
+    assert "table inet fw4" not in shell("nft list tables")
+
+
+def check_tunnel(shell, request, lan_port, peer_port):
+    """Exercise both directions with an unrelated interface on an isolated network."""
+    check_firewall(shell)
     setup = shell("""exec 2>&1
 set -e
 ip link set dev eth2 down
-ip link set dev eth2 name tun163
-ip link set dev tun163 up
-ip addr add 10.0.4.15/24 dev tun163
+ip link set dev eth2 name testpeer
+ip link set dev testpeer up
+ip addr add 10.0.4.15/24 dev testpeer
 nft add table ip uutest
 nft 'add chain ip uutest preroute { type nat hook prerouting priority -105; policy accept; }'
 nft 'add rule ip uutest preroute iifname "br-lan" tcp dport 48080 dnat to 10.0.4.2:48080'
+nft 'add rule ip uutest preroute iifname "testpeer" udp dport 48081 dnat to 10.0.3.2:48081'
+nft 'add chain ip uutest sent { type filter hook postrouting priority 150; policy accept; }'
+nft 'add rule ip uutest sent oifname "testpeer" tcp dport 48080 counter'
+nft 'add rule ip uutest sent oifname "br-lan" udp dport 48081 counter'
 echo ready""")
     assert setup.endswith("ready"), setup
     try:
         stats = json.loads(request("/stats"))
-        assert stats["tunnelID"] > 0 and "tun163" in stats["interfaces"]
-        with socket.create_connection(("127.0.0.1", lan_port), timeout=5):
+        assert stats["tunnelName"] == "" and stats["tunnelID"] == 0
+        with socket.create_connection(("127.0.0.1", lan_port), timeout=5), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
             for _ in range(20):
-                rules = shell("nft list chain inet fw4 forward_lan")
-                if re.search(r'iifname "br-lan" oifname "tun163" ct state new counter packets [1-9]\d* bytes \d+ accept', rules):
+                peer.sendto(b"test", ("127.0.0.1", peer_port))
+                rules = shell("nft list chain ip uutest sent")
+                if len(re.findall(r'counter packets [1-9]', rules)) == 2:
                     break
             else:
                 raise AssertionError(rules)
     finally:
-        shell("nft delete table ip uutest; ip addr flush dev tun163; ip link set dev tun163 down; ip link set dev tun163 name eth2")
-    assert "tun163" not in json.loads(request("/stats"))["interfaces"]
-    print("PASS LAN forwarding to simulated UU tunnel and tunnel stats", flush=True)
+        shell("nft delete table ip uutest; ip addr flush dev testpeer; ip link set dev testpeer down; ip link set dev testpeer name eth2")
+    print("PASS no fw4, outbound TCP and independent inbound UDP forwarding", flush=True)
 
 
-def web_test(shell, https, ssh, tmp, lan_port):
+def web_test(shell, https, ssh, tmp, lan_port, peer_port):
     setup = shell("uuctl setup")
     fingerprint = re.search(r"SHA-256: ([0-9A-F]+)", setup)[1]
     password = secrets.token_hex(14)
@@ -105,7 +114,7 @@ def web_test(shell, https, ssh, tmp, lan_port):
     assert result.stdout.strip() == "0", result.stderr
     assert json.loads(request("/stats"))["disk"] > 0
     assert isinstance(json.loads(request("/devices"))["devices"], list)
-    check_tunnel(shell, request, lan_port)
+    check_tunnel(shell, request, lan_port, peer_port)
     network = json.loads(request("/network"))
     assert network["LAN"]["Mode"] == "dhcp"
     request("/network", {"Network": {"LAN": {"Mode": "invalid"}}}, 400)
@@ -160,6 +169,7 @@ def web_test(shell, https, ssh, tmp, lan_port):
             else:
                 raise RuntimeError("Upgrade did not come back")
             request("/login", dict(login, password=new_password), 204)
+            check_firewall(shell)
             print("PASS firmware boot, TLS identity and password preservation", flush=True)
             return status
         request("/discard", {}, 204)
@@ -198,14 +208,14 @@ def check(archive, tmp):
         unpack.check_returncode()
     channel = tmp / "agent"
     bios = os.getenv("OVMF", "/usr/share/edk2/x64/OVMF.4m.fd")
-    https, ssh, dns, lan_port = port(), port(), port(), port()
+    https, ssh, dns, lan_port, peer_port = port(), port(), port(), port(), port()
     cmd = [
         "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "512",
         "-machine", "q35", "-bios", bios, "-display", "none", "-serial", f"file:{tmp}/serial",
         "-drive", f"file={disk},if=virtio,format=raw",
         "-nic", "user,model=virtio-net-pci,net=10.0.2.0/24",
         "-nic", f"user,model=virtio-net-pci,net=10.0.3.0/24,restrict=on,hostfwd=tcp:127.0.0.1:{https}-:443,hostfwd=tcp:127.0.0.1:{ssh}-:22,hostfwd=tcp:127.0.0.1:{dns}-:53,hostfwd=tcp:127.0.0.1:{lan_port}-:48080",
-        "-nic", "user,model=virtio-net-pci,net=10.0.4.0/24,restrict=on",
+        "-nic", f"user,model=virtio-net-pci,net=10.0.4.0/24,restrict=on,hostfwd=udp:127.0.0.1:{peer_port}-:48081",
         "-device", "virtio-serial", "-chardev", f"socket,id=agent,path={channel},server=on,wait=off",
         "-device", "virtserialport,chardev=agent,name=org.qemu.guest_agent.0",
     ]
@@ -260,7 +270,7 @@ def check(archive, tmp):
             print(archive.name, shell("uuctl status; uuctl log"), flush=True)
             assert shell("uci get dropbear.main.PasswordAuth") == "off"
             check_dns(shell, dns)
-            status = web_test(shell, https, ssh, tmp, lan_port)
+            status = web_test(shell, https, ssh, tmp, lan_port, peer_port)
             if os.getenv("UU_FLASH_TEST") == "1" and os.getenv("UU_ADMIN_TEST"):
                 return
             assert status["running"] and status["logs"], status
@@ -278,6 +288,7 @@ def check(archive, tmp):
             shell("uuctl restart")
             time.sleep(3)
             assert shell("pidof uuplugin") not in ("", old_pid)
+            check_firewall(shell)
             print("PASS", archive.parent.name, flush=True)
         except Exception:
             print((tmp / "serial").read_text(errors="replace")[-800:])

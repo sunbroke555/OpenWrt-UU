@@ -61,12 +61,12 @@ func TestTunnelLifecycle(t *testing.T) {
 	root := t.TempDir()
 	absent := func() {
 		t.Helper()
-		if data, id := interfaceCounters(root); id != 0 || len(data) != 2 {
+		if data, id := interfaceCounters(root, "newuu0"); id != 0 || len(data) != 2 {
 			t.Fatalf("unexpected tunnel %d %v", id, data)
 		}
 	}
 	absent()
-	dir := root + "/tun163/"
+	dir := root + "/newuu0/"
 	if err := os.MkdirAll(dir+"statistics", 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -80,17 +80,48 @@ func TestTunnelLifecycle(t *testing.T) {
 	write("statistics/tx_bytes", "304")
 	absent()
 	write("statistics/rx_bytes", "0")
-	if data, id := interfaceCounters(root); id != 7 || data["tun163"] != [2]uint64{0, 304} {
+	if data, id := interfaceCounters(root, "newuu0"); id != 7 || data["newuu0"] != [2]uint64{0, 304} {
 		t.Fatal(data, id)
 	}
 	write("ifindex", "8")
 	write("statistics/rx_bytes", "2048")
 	write("statistics/tx_bytes", "512")
-	if data, id := interfaceCounters(root); id != 8 || data["tun163"] != [2]uint64{2048, 512} {
+	if data, id := interfaceCounters(root, "newuu0"); id != 8 || data["newuu0"] != [2]uint64{2048, 512} {
 		t.Fatal(data, id)
 	}
 	if err := os.Remove(dir + "ifindex"); err != nil {
 		t.Fatal(err)
 	}
 	absent()
+}
+
+func TestPluginTunnel(t *testing.T) {
+	proc := t.TempDir()
+	for _, dir := range []string{"/3/fd", "/3/fdinfo", "/7/fd", "/7/fdinfo"} {
+		if err := os.MkdirAll(proc+dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, target := range map[string]string{"/3/exe": "/usr/bin/other", "/7/exe": "/tmp/uu/uuplugin", "/3/fd/4": "/dev/net/tun", "/7/fd/6": "/dev/null", "/7/fd/9": "/dev/net/tun"} {
+		if err := os.Symlink(target, proc+path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"/3/fdinfo/4", "/7/fdinfo/6"} {
+		if err := os.WriteFile(proc+path, []byte("iff:\tunrelated"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"", "../outside", "tun163", "newuu0"} {
+		if err := os.WriteFile(proc+"/7/fdinfo/9", []byte("pos:\t0\niff:\t"+name+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		want := name
+		if name == "../outside" {
+			want = ""
+		}
+		if got := pluginTunnel(proc); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
 }

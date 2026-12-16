@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -24,13 +25,44 @@ func count(s string) uint64 {
 	return n
 }
 
-// interfaceCounters omits missing interfaces so a stopped tunnel has no stale totals.
-func interfaceCounters(root string) (map[string][2]uint64, uint64) {
+// pluginTunnel reads only TUN descriptors owned by the running UU executable.
+// It is used for display only. Packet forwarding never depends on this name.
+func pluginTunnel(proc string) string {
+	procs, _ := os.ReadDir(proc)
+	for _, p := range procs {
+		if !p.IsDir() || count(p.Name()) == 0 {
+			continue
+		}
+		dir := filepath.Join(proc, p.Name())
+		if exe, _ := os.Readlink(dir + "/exe"); exe != "/tmp/uu/uuplugin" {
+			continue
+		}
+		fds, _ := os.ReadDir(dir + "/fd")
+		for _, fd := range fds {
+			if target, _ := os.Readlink(dir + "/fd/" + fd.Name()); target != "/dev/net/tun" {
+				continue
+			}
+			for _, line := range strings.Split(read(dir+"/fdinfo/"+fd.Name()), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) == 2 && fields[0] == "iff:" && filepath.IsLocal(fields[1]) && filepath.Base(fields[1]) == fields[1] && fields[1] != "." {
+					return fields[1]
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// interfaceCounters omits the tunnel if it disappears mid-sample.
+func interfaceCounters(root, tunnel string) (map[string][2]uint64, uint64) {
 	interfaces := map[string][2]uint64{}
 	var tunnelID uint64
-	for _, dev := range []string{"eth0", "br-lan", "tun163"} {
+	for _, dev := range []string{"eth0", "br-lan", tunnel} {
+		if dev == "" {
+			continue
+		}
 		base := root + "/" + dev + "/"
-		if dev == "tun163" {
+		if dev == tunnel {
 			tunnelID = count(read(base + "ifindex"))
 			if tunnelID == 0 {
 				continue
@@ -38,7 +70,7 @@ func interfaceCounters(root string) (map[string][2]uint64, uint64) {
 		}
 		rx := read(base + "statistics/rx_bytes")
 		tx := read(base + "statistics/tx_bytes")
-		if dev == "tun163" && (rx == "" || tx == "" || count(read(base+"ifindex")) != tunnelID) {
+		if dev == tunnel && (rx == "" || tx == "" || count(read(base+"ifindex")) != tunnelID) {
 			tunnelID = 0
 			continue
 		}
@@ -74,8 +106,12 @@ func stats() map[string]any {
 	_ = syscall.Statfs("/", &fs)
 	var uptime float64
 	fmt.Sscan(read("/proc/uptime"), &uptime)
-	interfaces, tunnelID := interfaceCounters("/sys/class/net")
-	return map[string]any{"ticks": total, "idle": idle, "memory": mem, "available": available, "disk": fs.Blocks * uint64(fs.Bsize), "used": (fs.Blocks - fs.Bfree) * uint64(fs.Bsize), "uptime": uptime, "interfaces": interfaces, "tunnelID": tunnelID}
+	tunnel := pluginTunnel("/proc")
+	interfaces, tunnelID := interfaceCounters("/sys/class/net", tunnel)
+	if tunnelID == 0 {
+		tunnel = ""
+	}
+	return map[string]any{"ticks": total, "idle": idle, "memory": mem, "available": available, "disk": fs.Blocks * uint64(fs.Bsize), "used": (fs.Blocks - fs.Bfree) * uint64(fs.Bsize), "uptime": uptime, "interfaces": interfaces, "tunnelID": tunnelID, "tunnelName": tunnel}
 }
 
 type device struct {

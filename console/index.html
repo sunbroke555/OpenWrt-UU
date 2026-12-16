@@ -113,7 +113,7 @@ summary+pre{max-height:290px;overflow:auto}
 <div><dt>内存</dt><dd id="ram">—</dd><meter id="ramBar" max="100"></meter><small id="ramInfo"></small></div>
 <div><dt>系统盘</dt><dd id="disk">—</dd><meter id="diskBar" max="100"></meter><small id="diskInfo"></small></div>
 </dl>
-<section class="traffic"><h2>实时流量</h2><select id="iface" aria-label="流量网卡"><option value="eth0">出口 · eth0</option><option value="br-lan">内网 · br-lan</option><option id="tunChoice" value="tun163" hidden>UU · tun163</option></select></section>
+<section class="traffic"><h2>实时流量</h2><select id="iface" aria-label="流量网卡"><option value="eth0">出口 · eth0</option><option value="br-lan">内网 · br-lan</option><option id="tunChoice" value="uu" hidden>UU 隧道</option></select></section>
 <section id="speed"><strong class="down" id="rx">接收 —</strong><strong class="up" id="tx">发送 —</strong><small id="scale"></small></section>
 <svg id="chart" aria-label="最近 60 秒的网络吞吐量" viewBox="0 0 600 120" preserveAspectRatio="none"><polyline id="rxPath" fill="none" stroke="#12816c" stroke-width="2" vector-effect="non-scaling-stroke"/><polyline id="txPath" fill="none" stroke="#4766b9" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
 <section><small id="totals"></small><small>最近 60 秒</small></section>
@@ -192,13 +192,14 @@ function chart(){
  text('totals','接口累计接收 '+fmt(last.interfaces[dev][0])+' · 发送 '+fmt(last.interfaces[dev][1]))
 }
 function showTunnel(d){
- const bytes=d?.interfaces?.tun163
+ const bytes=d?.interfaces?.uu
+ text('tunChoice',bytes?'UU · '+d.tunnelName:'UU 隧道')
  el('tunChoice').hidden=!bytes
- if(!bytes&&el('iface').value==='tun163')el('iface').value='eth0'
+ if(!bytes&&el('iface').value==='uu')el('iface').value='eth0'
  let status=d?'未检测到 UU 隧道':'隧道状态暂不可用'
  if(bytes){
   const [rx,tx]=bytes
-  status='tun163 · '+(rx&&tx?'已有双向流量':tx?'已发送，尚未收到回包':rx?'已接收，尚未发送':'等待流量')
+  status=d.tunnelName+' · '+(rx&&tx?'已有双向流量':tx?'已发送，尚未收到回包':rx?'已接收，尚未发送':'等待流量')
  }
  text('tunnelState',status)
  text('tunnelTotals',status+(bytes?' · 累计接收 '+fmt(bytes[0])+'，发送 '+fmt(bytes[1]):''))
@@ -209,16 +210,17 @@ async function sample(){
  try{
   const d=await request('stats')
   if(el('dashboard').hidden)return
+  if(d.tunnelName)d.interfaces.uu=d.interfaces[d.tunnelName]
   showTunnel(d)
   if(!last||d.uptime<last.uptime)samples=[]
-  if(last?.tunnelID!==d.tunnelID)for(const v of samples)delete v.tun163
+  if(last?.tunnelID!==d.tunnelID)for(const v of samples)delete v.uu
   if(last&&d.uptime>last.uptime&&d.ticks>last.ticks){
    const sec=d.uptime-last.uptime
    rate('cpu',Math.max(0,100*(1-(d.idle-last.idle)/(d.ticks-last.ticks))))
    const point={time:d.uptime}
    for(const key of ['eth0','br-lan'])point[key]=d.interfaces[key].map((n,i)=>Math.max(0,n-last.interfaces[key][i])/sec)
    if(d.tunnelID&&d.tunnelID===last.tunnelID){
-    point.tun163=d.interfaces.tun163.map((n,i)=>Math.max(0,n-last.interfaces.tun163[i])/sec)
+    point.uu=d.interfaces.uu.map((n,i)=>Math.max(0,n-last.interfaces.uu[i])/sec)
    }
    if(sec>8)samples=[]
    samples.push(point)

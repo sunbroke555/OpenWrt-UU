@@ -27,7 +27,9 @@ if [[ ${WEB:-1} == 1 ]]; then
 else
     rm "$overlay/etc/init.d/uu-console"
 fi
-make -C "$builder" image PROFILE=generic FILES="$overlay" PACKAGES="$packages"
+# The two NICs share a trusted LAN. Leave nftables policy to UU, including
+# its local listeners and peer traffic. Keep fw4 installed for manual use.
+make -C "$builder" image PROFILE=generic FILES="$overlay" PACKAGES="$packages" DISABLED_SERVICES="firewall"
 out=$root/dist/$version
 mkdir -p "$out"
 cp "$builder"/bin/targets/x86/64/*-ext4-combined-efi.img.gz "$builder"/bin/targets/x86/64/*.manifest "$out/"
