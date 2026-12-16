@@ -1,0 +1,45 @@
+"""Build a self-contained, offline preview of the console's game controls."""
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+page = (root / 'console/games.html').read_text()
+adapter = """
+el('preview').hidden=false
+el('back').remove()
+document.title='离线预览 · 游戏加速'
+function mockDevice(id,name,suffix,titles,active='',online=true){
+ const routes=[]
+ for(const [i,game] of titles.entries()){
+  for(const [j,[region,server]] of [['日本','自动选择'],['日本','东京'],['日本','大阪'],['中国香港','自动选择'],['美国','西部']].entries()){
+   routes.push({id:id+'-'+i+'-'+j,game,region,server})
+  }
+ }
+ return {id,name,ip:'192.0.2.'+suffix,online,active,revision:'1',routes}
+}
+const demo={limit:2,devices:[
+ mockDevice('sw','Switch',10,['斯普拉遁 涂击队','马力欧卡丁车 8 豪华版','集合啦！动物森友会','任天堂明星大乱斗'],'sw-0-0'),
+ mockDevice('ps','PlayStation 5',11,['怪物猎人 荒野','街头霸王 6','艾尔登法环']),
+ mockDevice('xb','Xbox Series X',12,['极限竞速 地平线 5','光环 无限']),
+ mockDevice('deck','Steam Deck',13,['星露谷物语'], '',false)
+]}
+exchange=async command=>{
+ if(command){
+  const d=demo.devices.find(d=>d.id===command.device)
+  if(!d||d.revision!==command.revision)throw Error('主机状态已变化，请刷新')
+  if(command.action==='start'&&demo.devices.filter(x=>x.active).length>=demo.limit)throw Error('已达加速上限')
+  if(command.action!=='stop'&&(!d.online||!d.routes.some(r=>r.id===command.route)))throw Error('设备或区服不可用')
+  d.active=command.route
+  d.revision=String(Number(d.revision)+1)
+ }
+ return JSON.parse(JSON.stringify(demo))
+}
+"""
+assert page.count('// PREVIEW_ADAPTER') == 1
+# Remove the production transport, including every URL, from the offline copy.
+page = page[:page.index('async function exchange(')] + 'let exchange;\n' + adapter + page.split('// PREVIEW_ADAPTER')[1]
+page = page.replace('<meta charset="utf-8">', '''<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';base-uri 'none';form-action 'none'">''')
+out = root / 'dist/game-control-preview.html'
+out.parent.mkdir(exist_ok=True)
+out.write_text(page)
+print(out)

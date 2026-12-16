@@ -1,0 +1,163 @@
+package main
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"io"
+	"net/http"
+	"time"
+)
+
+// A route is one valid game, region and server combination for a device.
+// IDs are opaque. A device's ID must remain stable when its IP changes.
+type gameRoute struct {
+	ID     string `json:"id"`
+	Game   string `json:"game"`
+	Region string `json:"region"`
+	Server string `json:"server"`
+}
+
+type gameDevice struct {
+	ID       string      `json:"id"`
+	Name     string      `json:"name"`
+	IP       string      `json:"ip"`
+	Online   bool        `json:"online"`
+	Active   string      `json:"active"` // empty only when idle
+	Revision string      `json:"revision"`
+	Routes   []gameRoute `json:"routes"`
+}
+
+type gameState struct {
+	Devices []gameDevice `json:"devices"`
+	Limit   int          `json:"limit"` // zero when unspecified
+}
+
+type gameCommand struct {
+	Device   string `json:"device"`
+	Revision string `json:"revision"`
+	Action   string `json:"action"`
+	Route    string `json:"route"`
+}
+
+// A controller must operate on exactly one device, honor Revision and never
+// restart the plugin. No provider is installed by the OpenWrt build.
+type gameController interface {
+	State(context.Context) (gameState, error)
+	Apply(context.Context, gameCommand) error
+}
+
+//go:embed games.html
+var gamePage []byte
+
+func (s gameState) validate(c gameCommand) bool {
+	var target *gameDevice
+	used := 0
+	for i := range s.Devices {
+		d := &s.Devices[i]
+		if d.Active != "" {
+			used++
+		}
+		if d.ID == c.Device {
+			if target != nil {
+				return false
+			}
+			target = d
+		}
+	}
+	if target == nil || c.Device == "" || c.Revision == "" || c.Revision != target.Revision {
+		return false
+	}
+	if c.Action == "stop" {
+		return target.Active != "" && c.Route == ""
+	}
+	if !target.Online || c.Route == "" || c.Route == target.Active {
+		return false
+	}
+	switch c.Action {
+	case "start":
+		if target.Active != "" || (s.Limit > 0 && used >= s.Limit) {
+			return false
+		}
+	case "switch":
+		if target.Active == "" {
+			return false
+		}
+	default:
+		return false
+	}
+	for _, r := range target.Routes {
+		if r.ID == c.Route {
+			return true
+		}
+	}
+	return false
+}
+
+// games is reached only after the console's session and origin checks.
+func (a *auth) games(ctx context.Context, w http.ResponseWriter, r *http.Request) {
+	if a.controller == nil {
+		http.Error(w, "尚未接入游戏控制服务", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	if r.Method == http.MethodGet && r.URL.Path == "/games" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(gamePage)
+		return
+	}
+	if r.URL.Path != "/game-control" {
+		http.NotFound(w, r)
+		return
+	}
+	var c gameCommand
+	if r.Method == http.MethodPost {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&c) != nil || dec.Decode(new(any)) != io.EOF {
+			http.Error(w, "操作参数无效", 400)
+			return
+		}
+		if !mutation.TryLock() {
+			http.Error(w, "另有操作正在进行，请稍后刷新", 409)
+			return
+		}
+		defer mutation.Unlock()
+		if pending() > 0 || powerPending.After(time.Now()) {
+			http.Error(w, "系统配置正在变更", 409)
+			return
+		}
+	} else if r.Method != http.MethodGet {
+		http.Error(w, "操作不支持", 405)
+		return
+	}
+	state, err := a.controller.State(ctx)
+	if err != nil {
+		http.Error(w, "无法读取主机状态", 502)
+		return
+	}
+	if r.Method == http.MethodPost {
+		if !state.validate(c) {
+			http.Error(w, "主机状态或可用区服已变化，请刷新", 409)
+			return
+		}
+		if err = a.controller.Apply(ctx, c); err != nil {
+			http.Error(w, "无法确认操作结果，请刷新核实", 502)
+			return
+		}
+		// A successful submission alone does not prove that acceleration started.
+		state, err = a.controller.State(ctx)
+		confirmed := false
+		for _, d := range state.Devices {
+			if d.ID == c.Device && d.Active == c.Route {
+				confirmed = true
+			}
+		}
+		if err != nil || !confirmed {
+			http.Error(w, "尚未确认状态变化，请稍后刷新", 502)
+			return
+		}
+	}
+	sendJSON(w, state)
+}

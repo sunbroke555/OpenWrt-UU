@@ -33,6 +33,7 @@ form button{margin:24px 0 0;background:#176858;color:white;width:100%;font-weigh
 form button:hover{background:#105447}
 form h1:before{display:none}
 #message{color:#942c17;background:#fff1ed}
+#gamesLink{color:#12614e;text-underline-offset:4px}
 #logout{border:none;background:transparent;padding:3px 6px}
 nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .tabs{gap:20px;border-bottom:1px solid #d3dfe3;margin:22px 0 16px}
@@ -120,7 +121,7 @@ summary+pre{max-height:290px;overflow:auto}
 <details id="logbox"><summary>插件启动日志</summary><pre id="logs"></pre></details>
 </article></div>
 <div id="clients" class="pane" hidden>
-<article><section><h2>UU 加速设备</h2><button id="scan">刷新设备</button></section>
+<article><section><h2>UU 加速设备</h2><nav><a id="gamesLink" href="/games" hidden>游戏加速</a><button id="scan">刷新设备</button></nav></section>
 <p id="binding"></p>
 <small id="tunnelTotals"></small>
 <div id="accelerated"></div>
@@ -422,6 +423,7 @@ async function refresh(){
  el('start').hidden=d.running
  el('stop').hidden=!d.running
  el('pending').hidden=!d.pending
+ el('gamesLink').hidden=!d.gameControl
  text('seconds',d.pending)
  if(!last)setTimeout(sample,50)
  await clients()

@@ -1,0 +1,107 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+type testGames struct {
+	state             gameState
+	calls             []gameCommand
+	fail, unconfirmed bool
+}
+
+func (g *testGames) State(context.Context) (gameState, error) { return g.state, nil }
+func (g *testGames) Apply(_ context.Context, c gameCommand) error {
+	g.calls = append(g.calls, c)
+	if g.fail {
+		return errors.New("provider failure details")
+	}
+	if !g.unconfirmed {
+		for i, d := range g.state.Devices {
+			if d.ID == c.Device {
+				g.state.Devices[i].Active = c.Route
+				g.state.Devices[i].Revision += "x"
+			}
+		}
+	}
+	return nil
+}
+
+func TestDeviceControl(t *testing.T) {
+	tests := []struct {
+		name, id, revision, action, route string
+		limit, status                     int
+	}{
+		{"start", "B", "1", "start", "b1", 2, 200},
+		{"switch at limit", "A", "1", "switch", "a2", 1, 200},
+		{"stop only A", "A", "1", "stop", "", 2, 200},
+		{"cannot restart for switch", "A", "1", "start", "a2", 2, 409},
+		{"inactive", "B", "1", "stop", "", 2, 409},
+		{"stop with route", "A", "1", "stop", "a2", 2, 409},
+		{"limit", "B", "1", "start", "b1", 1, 409},
+		{"wrong device catalog", "B", "1", "start", "a1", 2, 409},
+		{"stale selection", "B", "0", "start", "b1", 2, 409},
+		{"offline", "C", "1", "start", "c1", 2, 409},
+		{"unknown device", "X", "1", "start", "a1", 2, 409},
+		{"unsupported action", "B", "1", "restart", "b1", 2, 409},
+		{"unconfirmed", "B", "1", "start", "b1", 2, 502},
+		{"failure", "B", "1", "start", "b1", 2, 502},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &testGames{state: gameState{Limit: tc.limit, Devices: []gameDevice{
+				{ID: "A", Online: true, Revision: "1", Active: "a1", Routes: []gameRoute{{ID: "a1"}, {ID: "a2"}}},
+				{ID: "B", Online: true, Revision: "1", Routes: []gameRoute{{ID: "b1"}}},
+				{ID: "C", Online: false, Revision: "1", Routes: []gameRoute{{ID: "c1"}}},
+			}}, fail: tc.name == "failure", unconfirmed: tc.name == "unconfirmed"}
+			a := auth{controller: g}
+			c := gameCommand{Device: tc.id, Revision: tc.revision, Action: tc.action, Route: tc.route}
+			b, _ := json.Marshal(c)
+			rec := httptest.NewRecorder()
+			a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-control", strings.NewReader(string(b))))
+			if rec.Code != tc.status || strings.Contains(rec.Body.String(), "provider failure details") {
+				t.Fatal(rec.Code, rec.Body.String())
+			}
+			if tc.status == 409 {
+				if len(g.calls) != 0 {
+					t.Fatal(g.calls)
+				}
+			} else if len(g.calls) != 1 || g.calls[0] != c {
+				t.Fatal(g.calls)
+			}
+			if tc.id != "A" && g.state.Devices[0].Active != "a1" || tc.id != "B" && g.state.Devices[1].Active != "" {
+				t.Fatal("unrelated device changed")
+			}
+		})
+	}
+}
+
+func TestGameControlUnavailable(t *testing.T) {
+	a := auth{}
+	for _, path := range []string{"/games", "/game-control"} {
+		rec := httptest.NewRecorder()
+		a.manage(t.Context(), rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != 503 {
+			t.Fatal(rec.Code)
+		}
+	}
+	a.controller = &testGames{}
+	for _, input := range []string{"", "{}{}", "{\"global\":true}", strings.Repeat("x", 5000)} {
+		rec := httptest.NewRecorder()
+		a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-control", strings.NewReader(input)))
+		if rec.Code != 400 {
+			t.Fatal(rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodGet, "/games", nil))
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "mockDevice") {
+		t.Fatal("unexpected preview transport")
+	}
+}

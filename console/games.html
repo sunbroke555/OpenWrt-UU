@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>游戏加速 · OpenWrt-UU</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;color:#192632;background:#f4f6f8;font:15px/1.55 system-ui,sans-serif}
+main{max-width:1000px;padding:30px 22px;margin:auto}
+header,.line,.actions{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:0 0 22px;border-bottom:1px solid #d9e0e6}
+header b{font-size:18px;letter-spacing:-.5px}
+header a{color:#176858;text-underline-offset:4px}
+h1,h2,p{margin:0}
+h1{font-size:27px;letter-spacing:-.8px}
+h2{font-size:18px}
+small,.muted{color:#526776;font-size:13px;overflow-wrap:anywhere}
+#preview,#feedback{margin-top:16px;padding:11px 15px;border-radius:9px;color:#714d18;background:#fff0d5;font-size:14px}
+#feedback{position:sticky;top:8px;z-index:2;margin-bottom:12px;background:#e1f1eb;color:#115645}
+#feedback.error{background:#ffebe7;color:#892c1a}
+.heading{margin:26px 0 18px}
+button,input,select{font:inherit;color:inherit;background:white;padding:10px 13px;border-radius:9px;border:1px solid #cdd7df}
+button,select{cursor:pointer}
+button:hover:enabled{background:#f1f7f6;border-color:#92b6ad}
+button:disabled{opacity:.5;cursor:not-allowed}
+:focus-visible{outline:3px solid #198573;outline-offset:2px}
+#reload{font-size:14px;padding:8px 14px}
+#layout{display:grid;grid-template-columns:minmax(230px,32%) minmax(0,1fr);align-items:start;gap:18px}
+aside,article{background:white;border:1px solid #dfe5ea;border-radius:17px;min-width:0}
+aside{padding:12px}aside .line{padding:9px 9px 15px}
+#devices{display:grid;gap:6px}
+#devices button{display:grid;gap:4px;text-align:left;padding:14px;border-color:transparent;overflow-wrap:anywhere}
+#devices button[aria-pressed=true]{background:#e7f5f0;border-color:#84bfaf}
+#devices strong{font-size:16px}
+#devices .active{color:#10634e}
+#devices small:first-of-type,#ip{font:13px/1.5 ui-monospace,monospace}
+article{padding:clamp(18px,3vw,30px)}
+#name{font-size:22px;overflow-wrap:anywhere}
+#current{border-left:3px solid #16836d;padding:8px 13px;background:#f0f7f5;margin-top:16px;overflow-wrap:anywhere}
+#current small{display:block;margin-bottom:3px}
+label{display:block;font-weight:600;font-size:14px;margin:18px 0 7px}
+select,input{display:block;width:100%;min-width:0}
+#list{overflow-y:auto;max-height:194px;margin-top:8px;padding:3px;display:grid;gap:4px}
+#list button{display:flex;text-align:left;justify-content:space-between;gap:12px;align-items:center;padding:9px 11px;border-color:transparent;overflow-wrap:anywhere}
+#list button[aria-pressed=true]{color:#0c5b4c;font-weight:600;background:#e7f5f0}
+#list span{font-size:12px;flex-shrink:0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.grid>div{min-width:0}
+.actions{margin-top:23px;border-top:1px solid #e2e8ec;padding-top:20px;flex-wrap:wrap}
+#apply{background:#176858;border-color:#176858;color:white;font-weight:600;flex:1}
+#apply:hover:enabled{background:#105447}
+#stop{color:#a03324}
+#hint{display:block;margin-top:10px}
+#empty{padding:24px 0}
+@media(max-width:680px){
+ main{padding:16px 12px}.heading{margin:18px 3px 12px}h1{font-size:23px}
+ #layout{grid-template-columns:minmax(0,1fr);gap:12px}aside{padding:8px}
+ #devices{display:flex;overflow-x:auto;padding:3px}
+ #devices button{flex:0 0 146px;padding:10px;font-size:14px}
+ #devices strong{font-size:15px}aside .line{padding:5px 7px}
+ #devices small:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:124px}
+ .actions{gap:8px}.grid{gap:8px}select,input{font-size:16px;padding:9px}
+}
+</style>
+<main>
+<header><b>OpenWrt-UU</b><a href="/" id="back">返回控制台</a></header>
+<div id="preview" hidden>交互预览 · 主机、游戏和区服均为示例。操作仅在本页生效，不会连接网易或改变真实设备。</div>
+<div class="line heading"><h1>游戏加速</h1><button id="reload">刷新状态</button></div>
+<p role="status" id="feedback" hidden></p>
+<p id="empty">正在加载主机…</p>
+<div id="layout" hidden>
+<aside><div class="line"><h2>主机</h2><small id="quota"></small></div><div id="devices"></div></aside>
+<article>
+<div class="line"><h2 id="name"></h2><small id="ip"></small></div>
+<div id="current"><small>当前加速</small><strong id="playing"></strong></div>
+<label for="search">选择游戏</label>
+<input type="search" id="search" autocomplete="off" placeholder="搜索游戏名称">
+<div id="list" role="group" aria-label="游戏列表"></div>
+<div class="grid">
+<div><label for="region">区服</label><select id="region"></select></div>
+<div><label for="server">服务器</label><select id="server"></select></div>
+</div>
+<div class="actions"><button id="stop">停止加速</button><button id="apply">开始加速</button></div>
+<small id="hint"></small>
+</article></div>
+</main>
+<script>
+'use strict'
+const el=id=>document.getElementById(id)
+let model,device,route,busy=false,stale=true
+const choices=new Map()
+async function exchange(command){
+ const response=await fetch('/game-control',command?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command)}:{cache:'no-store'})
+ if(!response.ok)throw Error((await response.text()).trim()||'连接失败，请刷新')
+ return response.json()
+}
+// PREVIEW_ADAPTER
+const current=d=>d.routes.find(r=>r.id===d.active)
+const summary=r=>[r.game,r.region,r.server].join(' · ')
+const used=()=>model.devices.filter(d=>d.active).length
+function control(label,selected,fn){
+ const button=document.createElement('button')
+ button.textContent=label
+ button.setAttribute('aria-pressed',String(selected))
+ button.onclick=fn
+ return button
+}
+function note(msg,error=false){
+ el('feedback').hidden=!msg
+ el('feedback').classList.toggle('error',error)
+ el('feedback').textContent=msg
+}
+function render(){
+ const entries=model.devices
+ el('empty').hidden=entries.length>0
+ el('empty').textContent='暂未发现可用主机，请确认主机已联网后刷新。'
+ el('layout').hidden=!entries.length
+ if(!entries.length){device=null;return}
+ el('quota').textContent='加速中 '+used()+(model.limit?' / '+model.limit:'')
+ el('devices').replaceChildren(...entries.map(d=>{
+  const b=control('',d.id===device.id,()=>{if(d.id!==device.id){note('');select(d)}})
+  const label=document.createElement('strong'),ip=document.createElement('small'),desc=document.createElement('small')
+  label.textContent=d.name
+  ip.textContent=d.ip
+  const active=current(d)
+  desc.textContent=d.active?(active?active.game+' · '+active.region:'加速中'):d.online?'在线 · 待加速':'离线'
+  if(d.active)desc.className='active'
+  b.append(label,ip,desc)
+  return b
+ }))
+ const selected=el('devices').querySelector('[aria-pressed=true]')
+ if(el('devices').scrollWidth>el('devices').clientWidth){
+  el('devices').scrollLeft=selected.getBoundingClientRect().left-el('devices').getBoundingClientRect().left+el('devices').scrollLeft-3
+ }
+ el('name').textContent=device.name
+ el('ip').textContent=device.ip
+ const active=current(device)
+ el('playing').textContent=active?summary(active):device.active?'加速中，当前区服信息暂不可用':device.online?'未开启':'设备离线'
+ games()
+}
+function select(d){
+ device=d
+ el('search').value=''
+ route=d.routes.find(r=>r.id===choices.get(d.id))||current(d)||d.routes[0]
+ render()
+}
+function games(){
+ const q=el('search').value.trim().toLowerCase()
+ const names=[...new Set(device.routes.map(r=>r.game))].filter(s=>s.toLowerCase().includes(q))
+ const list=el('list')
+ list.replaceChildren(...names.map(name=>{
+  const chosen=name===route?.game
+  const b=control(name,chosen,()=>{
+   if(chosen)return
+   const pos=list.scrollTop
+   route=device.routes.find(r=>r.game===name)
+   games()
+   list.scrollTop=pos
+   list.querySelector('[aria-pressed=true]').focus({preventScroll:true})
+  })
+  const mark=document.createElement('span')
+  mark.textContent=chosen?'已选择':name===current(device)?.game?'当前':''
+  b.append(mark)
+  return b
+ }))
+ if(!names.length)list.textContent=device.routes.length?'没有匹配的游戏':'此主机暂无游戏列表'
+ regions()
+}
+function options(id,items,value){
+ const sel=el(id)
+ sel.replaceChildren(...items.map(([label,v])=>new Option(label,v)))
+ if(items.length)sel.value=value
+ sel.disabled=!items.length
+}
+function regions(){
+ const routes=device.routes.filter(r=>r.game===route?.game)
+ const regions=[...new Set(routes.map(r=>r.region))]
+ options('region',regions.map(v=>[v,v]),route?.region)
+ options('server',routes.filter(r=>r.region===route?.region).map(r=>[r.server,r.id]),route?.id)
+ if(route)choices.set(device.id,route.id)
+ buttons()
+}
+function buttons(){
+ el('reload').disabled=busy
+ el('layout').inert=busy
+ if(!device)return
+ const full=model.limit>0&&used()>=model.limit&&!device.active
+ const same=route?.id===device.active
+ const visible=route&&route.game.toLowerCase().includes(el('search').value.trim().toLowerCase())
+ el('stop').hidden=!device.active
+ el('stop').disabled=stale||busy
+ el('apply').disabled=busy||stale||!device.online||!visible||same||full
+ el('apply').textContent=device.active?(same?'正在加速':'切换加速'):'开始加速'
+ el('hint').textContent=stale?'状态待确认，请先刷新':!device.online?'主机离线，暂时无法启动':full?'已达同时加速上限，请先停止一台主机':!visible?'请选择列表中的游戏':device.name+' · '+summary(route)
+}
+el('search').oninput=games
+el('region').onchange=()=>{
+ route=device.routes.find(r=>r.game===route.game&&r.region===el('region').value)
+ regions()
+}
+el('server').onchange=()=>{route=device.routes.find(r=>r.id===el('server').value);regions()}
+async function run(action){
+ if(busy||action&&stale)return
+ const id=device?.id
+ const command=action?{action,device:id,revision:device.revision,route:action==='stop'?'':route.id}:null
+ if(action==='stop'&&!confirm('停止 '+device.name+'（'+device.ip+'）的加速？'))return
+ busy=true
+ buttons()
+ note(action?'正在确认主机状态…':'')
+ try{
+  const next=await exchange(command)
+  const target=next.devices.find(d=>d.id===id)
+  if(command&&(!target||target.active!==command.route))throw Error('尚未确认状态变化，请刷新')
+  model=next
+  if(!command)choices.clear()
+  stale=false
+  if(next.devices.length)select(target||next.devices[0])
+  else render()
+  note(action?target.name+(action==='stop'?' 已停止加速':' 已更新加速设置'):'')
+ }catch(e){
+  stale=true
+  if(!model)el('empty').hidden=true
+  note(e.message||'无法获取状态，请刷新重试',true)
+ }finally{busy=false;buttons()}
+}
+el('reload').onclick=()=>run()
+el('apply').onclick=()=>run(device.active?'switch':'start')
+el('stop').onclick=()=>run('stop')
+run()
+</script>
+</html>

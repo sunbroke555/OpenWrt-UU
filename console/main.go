@@ -134,6 +134,7 @@ func handler(ip string) http.Handler {
 			data := map[string]any{"setup": hash == "", "authenticated": ok}
 			if ok {
 				data["pending"] = pending()
+				data["gameControl"] = a.controller != nil
 				data["lan"], data["sn"] = address("br-lan")
 				data["wan"], _ = address("eth0")
 				data["firmware"] = field("/etc/openwrt_release", "DISTRIB_RELEASE")

@@ -77,10 +77,11 @@ type session struct {
 	expires time.Time
 }
 type auth struct {
-	mu       sync.Mutex
-	sessions map[string]session
-	failures int
-	blocked  time.Time
+	controller gameController
+	mu         sync.Mutex
+	sessions   map[string]session
+	failures   int
+	blocked    time.Time
 }
 
 func (a *auth) authorized(r *http.Request, hash string, logout bool) bool {
