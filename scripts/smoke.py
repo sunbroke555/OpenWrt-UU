@@ -12,6 +12,7 @@ from pathlib import Path
 import select
 import socket
 import subprocess
+import struct
 import sys
 import tempfile
 import time
@@ -133,6 +134,29 @@ def web_test(shell, https, ssh, tmp):
     return status
 
 
+def check_dns(shell, dns):
+    """Resolve through the guest LAN, with neither WAN DNS nor DHCP listeners."""
+    sockets = shell("netstat -lntu | awk '{print $1, $4}'").splitlines()
+    for proto in ("udp", "tcp"):
+        assert f"{proto} 10.0.3.15:53" in sockets, sockets
+    assert not any(entry.endswith((":67", ":547")) or
+                   entry.endswith(("10.0.2.15:53", "0.0.0.0:53", ":::53"))
+                   for entry in sockets), sockets
+    txid = secrets.randbits(16)
+    query = struct.pack("!6H", txid, 0x0100, 1, 0, 0, 0)
+    query += b"".join(bytes([len(part)]) + part for part in b"downloads.openwrt.org".split(b"."))
+    query += struct.pack("!BHH", 0, 1, 1)
+    with socket.create_connection(("127.0.0.1", dns), timeout=8) as client:
+        client.sendall(struct.pack("!H", len(query)) + query)
+        with client.makefile("rb") as stream:
+            size, = struct.unpack("!H", stream.read(2))
+            reply = stream.read(size)
+            assert len(reply) == size
+    rid, flags, _, answers, _, _ = struct.unpack("!6H", reply[:12])
+    assert rid == txid and flags & 0x8000 and not flags & 0x000F and answers > 0
+    print("PASS LAN DNS forwarding and DHCP isolation", flush=True)
+
+
 def check(archive, tmp):
     disk = tmp / "uu.img"
     with disk.open("wb") as output:
@@ -141,13 +165,13 @@ def check(archive, tmp):
         unpack.check_returncode()
     channel = tmp / "agent"
     bios = os.getenv("OVMF", "/usr/share/edk2/x64/OVMF.4m.fd")
-    https, ssh = port(), port()
+    https, ssh, dns = port(), port(), port()
     cmd = [
         "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "512",
         "-machine", "q35", "-bios", bios, "-display", "none", "-serial", f"file:{tmp}/serial",
         "-drive", f"file={disk},if=virtio,format=raw",
         "-nic", "user,model=virtio-net-pci,net=10.0.2.0/24",
-        "-nic", f"user,model=virtio-net-pci,net=10.0.3.0/24,restrict=on,hostfwd=tcp:127.0.0.1:{https}-:443,hostfwd=tcp:127.0.0.1:{ssh}-:22",
+        "-nic", f"user,model=virtio-net-pci,net=10.0.3.0/24,restrict=on,hostfwd=tcp:127.0.0.1:{https}-:443,hostfwd=tcp:127.0.0.1:{ssh}-:22,hostfwd=tcp:127.0.0.1:{dns}-:53",
         "-device", "virtio-serial", "-chardev", f"socket,id=agent,path={channel},server=on,wait=off",
         "-device", "virtserialport,chardev=agent,name=org.qemu.guest_agent.0",
     ]
@@ -201,6 +225,7 @@ def check(archive, tmp):
                 time.sleep(2)
             print(archive.name, shell("uuctl status; uuctl log"), flush=True)
             assert shell("uci get dropbear.main.PasswordAuth") == "off"
+            check_dns(shell, dns)
             status = web_test(shell, https, ssh, tmp)
             if os.getenv("UU_FLASH_TEST") == "1" and os.getenv("UU_ADMIN_TEST"):
                 return

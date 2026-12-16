@@ -1,5 +1,8 @@
 config dnsmasq
-	option port '0'
+	option port '53'
+	option nonwildcard '1'
+	option localservice '1'
+	list interface 'lan'
 	option localuse '0'
 	option resolvfile '/tmp/resolv.conf.d/resolv.conf.auto'
 
