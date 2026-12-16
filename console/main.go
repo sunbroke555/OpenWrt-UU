@@ -97,7 +97,7 @@ func handler(ip string) http.Handler {
 			http.Error(w, "Forbidden", 403)
 			return
 		}
-		if r.Method != "GET" && (r.Method != "POST" || r.Header.Get("Origin") != "https://"+ip || r.Header.Get("Content-Type") != "application/json") {
+		if r.Method != "GET" && (r.Method != "POST" || r.Header.Get("Origin") != "https://"+ip || (r.Header.Get("Content-Type") != "application/json" && !(r.URL.Path == "/upload" && r.Header.Get("Content-Type") == "application/octet-stream"))) {
 			http.Error(w, "Forbidden", 403)
 			return
 		}
@@ -133,6 +133,7 @@ func handler(ip string) http.Handler {
 		if r.Method == "GET" && path == "/status" {
 			data := map[string]any{"setup": hash == "", "authenticated": ok}
 			if ok {
+				data["pending"] = pending()
 				data["lan"], data["sn"] = address("br-lan")
 				data["wan"], _ = address("eth0")
 				data["firmware"] = field("/etc/openwrt_release", "DISTRIB_RELEASE")
@@ -150,15 +151,7 @@ func handler(ip string) http.Handler {
 			http.Error(w, "请重新登录", 401)
 			return
 		}
-		if r.Method == "POST" && (path == "/restart" || path == "/update") {
-			if err := exec.CommandContext(ctx, "uuctl", path[1:]).Run(); err != nil {
-				http.Error(w, "操作失败，请查看启动日志", 502)
-				return
-			}
-			w.WriteHeader(204)
-			return
-		}
-		http.NotFound(w, r)
+		a.manage(ctx, w, r)
 	})
 }
 
@@ -172,6 +165,12 @@ func main() {
 		fmt.Printf("https://%s/\nSHA-256: %X\n", ip, sha256.Sum256(pair.Certificate[0]))
 		return
 	}
+	if _, err := os.Stat(previous); err == nil {
+		if err := os.Rename(previous, "/etc/config/network"); err != nil {
+			log.Fatal(err)
+		}
+		reload()
+	}
 	for {
 		ip, _ := address("br-lan")
 		if ip == "" {
@@ -182,7 +181,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		srv := &http.Server{Addr: ip + ":443", Handler: handler(ip), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 95 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
+		srv := &http.Server{Addr: ip + ":443", Handler: handler(ip), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 80 * time.Second, WriteTimeout: 95 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 		done := make(chan error, 1)
 		go func() { done <- srv.ListenAndServeTLS("", "") }()
 		for {

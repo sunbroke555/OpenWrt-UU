@@ -7,12 +7,12 @@
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#f4f6f8;color:#192632;font:15px/1.6 system-ui,sans-serif}
-main{max-width:790px;margin:auto;padding:6vh 20px}
+main{max-width:960px;margin:auto;padding:32px 18px}
 header,section,footer{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
 header{font-size:18px;letter-spacing:-.3px}
 svg{vertical-align:middle;margin-right:10px}
 small,dt,footer{font-size:13px;color:#576a7a}
-article{background:#fff;border:1px solid #dfe5ea;border-radius:18px;padding:clamp(20px,4vw,36px);margin:25px 0}
+article{background:#fff;border:1px solid #dfe5ea;border-radius:18px;padding:clamp(20px,4vw,36px);margin:18px 0}
 h1{font-size:26px;letter-spacing:-1px;margin:0 0 4px}
 h1:before{content:"";display:inline-block;background:#c17c27;width:11px;height:11px;border-radius:50%;margin:0 12px 3px 0}
 .on:before{background:#16836d}
@@ -35,6 +35,49 @@ form h1:before{display:none}
 #message{color:#942c17;background:#fff1ed}
 #logout{border:none;background:transparent;padding:3px 6px}
 nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tabs{gap:20px;border-bottom:1px solid #d3dfe3;margin:22px 0 16px}
+.tabs button{border:0;padding:12px 6px;border-radius:0;color:#586b7a;background:none;border-bottom:3px solid transparent}
+.tabs .active{border-color:#167563;font-weight:650;color:#12614e}
+#message,#notice{position:sticky;top:6px;margin-top:12px;z-index:2;overflow-wrap:anywhere}
+#power,#stop{color:#ac3321}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.grid>*{min-width:0}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;border:0;padding:0}
+.metrics dd{font-size:23px;font-family:inherit;font-variant-numeric:tabular-nums}
+meter{width:100%;height:12px;accent-color:#157660}
+meter::-webkit-meter-optimum-value{background:#157660}
+select{border:1px solid #c7d2d9;border-radius:8px;padding:10px;background:white;color:inherit;font:inherit}
+h2{font-size:17px;margin:0 0 8px}
+h3{margin:0;font-size:15px}
+small{overflow-wrap:anywhere}
+.traffic{border-top:1px solid #dfe5ea;padding-top:20px}
+.down{color:#0d7766}.up{color:#4766b9}
+#chart{display:block;width:100%;margin:14px 0;height:120px;background:repeating-linear-gradient(#e4ecec 0 1px,transparent 1px 30px)}
+.row{padding:14px 0;border-bottom:1px solid #e6edef}
+.row button{padding:6px 10px;font-size:13px}
+.row strong{font:600 16px ui-monospace,monospace}
+.row small{display:block}
+#pending{background:#fff4db;padding:16px;border-radius:12px}
+#pending nav{margin-top:10px}
+#pending button{font-size:14px}
+#netForm select{width:100%}
+fieldset{border:0;padding:0;margin:0}
+form p{margin-top:16px}
+summary{cursor:pointer}
+article>details{margin-top:16px}
+summary+pre{max-height:290px;overflow:auto}
+#fileName{overflow-wrap:anywhere;margin:12px 0}
+#flash{color:#ac3321}
+#speed{font-variant-numeric:tabular-nums}
+#logbox{margin-top:18px}
+@media(max-width:630px){
+ main{padding:20px 12px}article{padding:18px;border-radius:14px}header{font-size:16px}
+ header svg{width:26px;margin-right:5px}header{gap:6px}#firmware{font-size:11px}
+ .grid{grid-template-columns:1fr}.tabs{justify-content:space-around;gap:2px}
+ .metrics{gap:10px}.metrics dd{font-size:18px}.metrics small{font-size:11px}
+ button{padding:8px 10px;font-size:14px}dl{gap:10px;margin:16px 0}
+ #speed{font-size:13px}nav{gap:6px}
+}
 </style>
 <main class="auth">
 <header><strong><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#176858"/><path d="M7 9v10a5 5 0 0 0 10 0V9m-2 0v10a5 5 0 0 0 10 0V9" fill="none" stroke="white" stroke-width="3"/></svg>OpenWrt-UU</strong><nav><small id="firmware"></small><button id="logout" hidden>退出</button></nav></header>
@@ -49,17 +92,267 @@ nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 <button type="submit" id="submit">登录</button>
 </article></form>
 <div id="dashboard" hidden>
+<nav class="tabs"><button data-tab="home" class="active">概览</button><button data-tab="clients">设备</button><button data-tab="net">网络</button><button data-tab="system">系统</button></nav>
+<p id="notice" role="status" hidden></p>
+<div id="pending" hidden>网络设置将在 <strong id="seconds"></strong> 秒后回退。请在新地址登录并确认连接正常。
+<nav><button id="keep">保留配置</button><button id="undo">立即撤销</button></nav></div>
+<div id="home" class="pane">
 <article>
-<section><div><h1 id="state" aria-live="polite">正在读取状态</h1><small id="version"></small></div><nav><button id="update">检查并更新插件</button><button id="restart">重启插件</button></nav></section>
+<section><div><h1 id="state" aria-live="polite">正在读取状态</h1><small id="version"></small></div><nav><button id="start">启动插件</button><button id="stop">停止插件</button><button id="restart">重启插件</button><button id="update">检查并更新</button></nav></section>
 <dl><div><dt>绑定网关 · br-lan</dt><dd id="lan">—</dd></div><div><dt>出口地址 · eth0</dt><dd id="wan">—</dd></div><div><dt>设备 SN</dt><dd id="sn">—</dd></div></dl>
-<p>在 UU 主机加速 App 添加路由器时，使用上方的绑定网关。实际加速状态请在 App 内查看。</p>
+<p id="ruleSummary">正在检查 UU 设备规则…</p>
 </article>
-<h2>插件启动日志</h2><pre id="logs">正在读取日志…</pre>
-<footer><span>每 5 秒刷新</span><span id="updated"></span></footer>
-</div></main>
+<article>
+<section><h2>系统资源</h2><small id="uptime"></small></section>
+<dl class="metrics">
+<div><dt>CPU</dt><dd id="cpu">—</dd><meter id="cpuBar" max="100"></meter><small>最近采样</small></div>
+<div><dt>内存</dt><dd id="ram">—</dd><meter id="ramBar" max="100"></meter><small id="ramInfo"></small></div>
+<div><dt>系统盘</dt><dd id="disk">—</dd><meter id="diskBar" max="100"></meter><small id="diskInfo"></small></div>
+</dl>
+<section class="traffic"><h2>实时流量</h2><select id="iface" aria-label="流量网卡"><option value="eth0">出口 · eth0</option><option value="br-lan">内网 · br-lan</option></select></section>
+<section id="speed"><strong class="down" id="rx">接收 —</strong><strong class="up" id="tx">发送 —</strong><small id="scale"></small></section>
+<svg id="chart" aria-label="最近 60 秒的网络吞吐量" viewBox="0 0 600 120" preserveAspectRatio="none"><polyline id="rxPath" fill="none" stroke="#12816c" stroke-width="2" vector-effect="non-scaling-stroke"/><polyline id="txPath" fill="none" stroke="#4766b9" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
+<section><small id="totals"></small><small>最近 60 秒</small></section>
+<details id="logbox"><summary>插件启动日志</summary><pre id="logs"></pre></details>
+</article></div>
+<div id="clients" class="pane" hidden>
+<article><section><h2>UU 加速设备</h2><button id="scan">刷新设备</button></section>
+<p id="binding"></p>
+<div id="accelerated"></div>
+<small>按插件下发的设备规则识别。账号绑定、游戏名称和游戏延迟请在 UU 主机加速 App 查看。</small>
+</article>
+<article><h2>局域网设备</h2><small>来自 br-lan 邻居表，可能包含已离线设备。测量的是本机到设备的 ICMP 往返时间。</small><div id="peers"></div></article>
+</div>
+<div id="net" class="pane" hidden>
+<article><section><h2>默认网关</h2><nav><strong id="gateway"></strong><button id="testgw">测延迟</button></nav></section></article>
+<article><h2>IPv4 配置</h2>
+<form id="netForm"><div class="grid">
+<fieldset><h3>管理与绑定 · br-lan</h3><label for="LANMode">分配方式</label><select id="LANMode"><option value="dhcp">自动获取 DHCP</option><option value="static">静态 IP</option></select>
+<div id="LANfields" hidden><label for="LANCIDR">管理地址 / 前缀长度</label><input id="LANCIDR" placeholder="192.168.1.20/24"></div></fieldset>
+<fieldset><h3>互联网出口 · eth0</h3><label for="WANMode">分配方式</label><select id="WANMode"><option value="dhcp">自动获取 DHCP</option><option value="static">静态 IP</option></select>
+<div id="WANfields" hidden><label for="WANCIDR">出口地址 / 前缀长度</label><input id="WANCIDR" placeholder="192.168.1.21/24">
+<label for="WANGateway">默认网关</label><input id="WANGateway" placeholder="192.168.1.1">
+<label for="WANDNS">DNS 服务器</label><input id="WANDNS" placeholder="192.168.1.1"></div></fieldset>
+</div>
+<p>应用后网络会短暂中断，UU 插件会重启。请在 120 秒内访问管理地址并确认，超时自动恢复原配置。</p>
+<button id="apply">试用新配置</button></form></article>
+</div>
+<div id="system" class="pane" hidden>
+<article><h2>管理员密码</h2><small>管理页和 SSH 共用 root 账户。修改后所有网页会话失效。</small>
+<form id="pw"><input autocomplete="username" value="root" hidden>
+<label for="oldPass">当前密码</label><input id="oldPass" type="password" required autocomplete="current-password">
+<div class="grid"><div><label for="newPass">新密码 · 至少 12 个字符</label><input id="newPass" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></div>
+<div><label for="twice">确认新密码</label><input id="twice" type="password" required autocomplete="new-password"></div></div>
+<button>修改并退出</button></form></article>
+<article><section><h2>固件升级</h2><button id="online">检查 GitHub Release</button></section>
+<small>仅支持本项目同一 OpenWrt 版本分支的 x86_64 EFI 镜像。升级前请在 PVE 备份虚拟机。</small>
+<details><summary>从本地上传镜像</summary><form id="upload">
+<label for="imageFile">镜像文件 · .img.gz</label><input id="imageFile" type="file" accept=".gz" required>
+<label for="sha">可信来源提供的 SHA-256</label><input id="sha" required pattern="[0-9a-fA-F]{64}" autocomplete="off"><button>上传并校验</button></form></details>
+<div id="fileName"></div><nav><button hidden id="download">下载并校验</button><button hidden id="flash">升级并重启</button><button hidden id="discard">放弃升级</button></nav>
+</article>
+<article><section><div><h2>重启系统</h2><small>整台虚拟机会重新启动，网络和加速暂时中断。</small></div><button id="power">重启系统</button></section></article>
+</div>
+<footer><span>状态每 5 秒更新</span><span id="updated"></span></footer></div></main>
 <script>
 const el=id=>document.getElementById(id)
 let setup=false,busy=false
+const text=(id,v)=>el(id).textContent=v
+let last=null, samples=[],selected='home',staged,netLoaded=false,latencies={}
+const fmt=n=>{
+ let i=0
+ while(n>=1024&&i<4){n/=1024;i++}
+ return n.toFixed(i?1:0)+' '+['B','KiB','MiB','GiB','TiB'][i]
+}
+function notify(s=''){
+ text('notice',s)
+ el('notice').hidden=!s
+}
+function rate(id,percent){
+ text(id,percent.toFixed(1)+'%')
+ el(id+'Bar').value=percent
+}
+function chart(){
+ const dev=el('iface').value
+ const down=dev==='eth0'?'下载':'接收'
+ const up=dev==='eth0'?'上传':'发送'
+ const rows=samples.map(d=>d[dev]), current=rows.at(-1)
+ const scale=Math.max(1024,...rows.flat())
+ for(const [i,key] of ['rx','tx'].entries()){
+  text(key,(i?up:down)+' '+(current?fmt(current[i])+'/s':'—'))
+  el(key+'Path').setAttribute('points',samples.map((v,j)=>(600-(last.uptime-v.time)*10)+','+(118-116*rows[j][i]/scale)).join(' '))
+ }
+ text('scale','量程 '+fmt(scale)+'/s')
+ text('totals','接口累计接收 '+fmt(last.interfaces[dev][0])+' · 发送 '+fmt(last.interfaces[dev][1]))
+}
+async function sample(){
+ if(busy||el('dashboard').hidden||selected!=='home'||document.hidden)return
+ try{
+  const d=await request('stats')
+  if(last&&d.uptime>last.uptime&&d.ticks>last.ticks){
+   const sec=d.uptime-last.uptime
+   rate('cpu',Math.max(0,100*(1-(d.idle-last.idle)/(d.ticks-last.ticks))))
+   const point={time:d.uptime}
+   for(const key of ['eth0','br-lan'])point[key]=d.interfaces[key].map((n,i)=>Math.max(0,n-last.interfaces[key][i])/sec)
+   if(sec>8)samples=[]
+   samples.push(point)
+   samples=samples.filter(x=>d.uptime-x.time<60)
+  }
+  last=d
+  for(const [key,used,total] of [['ram',d.memory-d.available,d.memory],['disk',d.used,d.disk]]){
+   if(total){rate(key,100*used/total);text(key+'Info',fmt(used)+' / '+fmt(total))}
+  }
+  text('uptime','运行 '+Math.floor(d.uptime/86400)+' 天 '+Math.floor(d.uptime/3600)%24+' 时 '+Math.floor(d.uptime/60)%60+' 分')
+  chart()
+ }catch{last=null;text('cpu','—')}
+}
+el('iface').onchange=()=>{if(last)chart()}
+async function measure(ip,button){
+ button.disabled=true
+ button.textContent='测量中…'
+ try{
+  const {result}=await request('ping',{ip})
+  latencies[ip]=result||'不可用'
+  button.textContent=latencies[ip]
+ }catch(e){message(e.message);button.textContent='重试'}
+ finally{button.disabled=false}
+}
+async function clients(){
+ const data=await request('devices')
+ const active=data.devices.filter(d=>d.Rule)
+ const info=data.rules?'检测到 '+active.length+' 台设备有 UU 加速规则':'暂时无法读取 UU 设备规则'
+ text('ruleSummary',info+'。插件运行不代表游戏已加速。')
+ if(data.gateway){
+  text('gateway',data.gateway)
+  el('testgw').onclick=()=>measure(data.gateway,el('testgw'))
+  text('testgw',latencies[data.gateway]||'测延迟')
+ }else{text('gateway','未获取');el('testgw').onclick=null}
+ text('binding',info+'。本机无法核实网易账号绑定状态。')
+ for(const [key,items] of [['accelerated',active],['peers',data.devices.filter(d=>!d.Rule)]]){
+  const box=el(key)
+  box.replaceChildren()
+  for(const d of items){
+   const row=document.createElement('section')
+   row.className='row'
+   const id=document.createElement('div'),name=document.createElement('strong'),mac=document.createElement('small')
+   name.textContent=d.IP
+   mac.textContent=d.MAC||'未获取 MAC'
+   id.append(name,mac)
+   const btn=document.createElement('button')
+   btn.textContent=latencies[d.IP]||'测延迟'
+   btn.onclick=()=>measure(d.IP,btn)
+   row.append(id,btn)
+   box.append(row)
+  }
+  if(!items.length&&key==='peers')box.textContent='尚未发现其他设备'
+ }
+}
+function selectPane(key){
+ selected=key
+ document.querySelectorAll('.pane').forEach(d=>d.hidden=d.id!==key)
+ document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===key))
+ if(key==='home')sample()
+ if(key==='net'&&!netLoaded)loadNetwork().catch(e=>message(e.message))
+ if(key==='clients')clients().catch(e=>message(e.message))
+}
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>selectPane(b.dataset.tab))
+el('scan').onclick=()=>clients().catch(e=>message(e.message))
+el('start').onclick=()=>run('start',{})
+el('stop').onclick=()=>{if(confirm('停止插件将中断所有正在加速的设备，继续吗？'))run('stop',{})}
+for(const k of ['LAN','WAN']){
+ const mode=el(k+'Mode')
+ mode.onchange=()=>{
+  el(k+'fields').hidden=mode.value!=='static'
+  el(k+'fields').querySelectorAll('input').forEach(i=>i.required=mode.value==='static')
+ }
+}
+async function loadNetwork(){
+ const d=await request('network')
+ for(const k of ['LAN','WAN']){
+  for(const [key,v] of Object.entries(d[k]))if(el(k+key))el(k+key).value=v
+  el(k+'Mode').onchange()
+ }
+ netLoaded=true
+}
+async function act(job){
+ if(busy)return
+ busy=true
+ message();notify()
+ try{await job()}
+ catch(e){message(e.message)}
+ finally{busy=false}
+}
+el('netForm').onsubmit=e=>{
+ e.preventDefault()
+ if(!netLoaded||!confirm('立即试用新配置？120 秒内未确认将自动撤销。'))return
+ const network={}
+ for(const k of ['LAN','WAN']){
+  network[k]={}
+  for(const field of ['Mode','CIDR','Gateway','DNS'])network[k][field]=el(k+field)?.value.trim()||''
+ }
+ act(async()=>{
+  await request('network',{network})
+  notify('正在应用配置。请在 '+(network.LAN.Mode==='static'?'https://'+network.LAN.CIDR.split('/')[0]:'主路由分配的 LAN 地址')+' 登录确认。')
+  await refresh()
+ })
+}
+for(const [id,op] of [['keep','confirm'],['undo','rollback']]){
+ el(id).onclick=()=>act(async()=>{
+  await request(op,{})
+  notify(id==='keep'?'配置已保留':'已恢复原配置，请访问原地址')
+  netLoaded=false
+  await refresh()
+  if(selected==='net')await loadNetwork()
+ })
+}
+el('pw').onsubmit=e=>{
+ e.preventDefault()
+ if(el('newPass').value!==el('twice').value)return message('两次输入的新密码不一致')
+ act(async()=>{
+  await request('password',{old:el('oldPass').value,new:el('newPass').value})
+  el('pw').reset()
+  await refresh()
+  text('hint','密码已更新，请使用新密码登录')
+ })
+}
+function stage(info,verified=false){
+ staged=info
+ el('download').hidden=!info||verified
+ el('flash').hidden=el('discard').hidden=!info||!verified
+ text('fileName',info?(verified?'已校验 · ':'可下载 · ')+info.Name+' · SHA-256 '+info.SHA256:'')
+}
+el('online').onclick=()=>act(async()=>{
+ stage(null);text('fileName','正在查询…')
+ try{stage(await request('release'))}catch(e){stage(null);throw e}
+})
+el('download').onclick=()=>act(async()=>{
+ text('fileName','正在下载并校验固件…')
+ try{stage(await request('download',{image:staged}),true)}catch(e){stage(null);throw e}
+})
+el('upload').onsubmit=e=>{
+ e.preventDefault()
+ act(async()=>{
+  const file=el('imageFile').files[0]
+  if(!file||file.size>40*1024*1024)throw Error('请选择 40 MiB 以内的镜像')
+  stage(null)
+  text('fileName','正在上传并校验…')
+  const params=new URLSearchParams({name:file.name,sha:el('sha').value.trim()})
+  const res=await fetch('/upload?'+params,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file})
+  if(!res.ok){stage(null);throw Error(await res.text())}
+  stage(await res.json(),true)
+ })
+}
+el('discard').onclick=()=>act(async()=>{await request('discard',{});stage(null)})
+for(const [id,path,word] of [['flash','upgrade','UPGRADE'],['power','reboot','REBOOT']]){
+ el(id).onclick=()=>{
+  if(prompt((id==='flash'?'升级会写入系统盘并重启，请确认已备份。':'重启会中断所有连接。')+'输入 '+word+' 确认')!==word)return
+  act(async()=>{
+   await request(path,{confirm:word,image:staged})
+   notify('操作已提交。请等待系统启动后重新访问管理页。')
+  })
+ }
+}
+
 function message(text=''){
  el('message').textContent=text
  el('message').hidden=!text
@@ -76,6 +369,9 @@ async function refresh(){
  el('dashboard').hidden=el('logout').hidden=!d.authenticated
  if(!d.authenticated){
   setup=d.setup
+  netLoaded=false;last=null;samples=[];latencies={}
+  el('pw').reset();el('upload').reset()
+  stage(null);notify();selectPane('home')
   for(const id of ['lan','sn','logs','version','wan','firmware'])el(id).textContent=''
   el('repeat').hidden=!setup
   el('confirm').required=setup
@@ -90,19 +386,26 @@ async function refresh(){
  el('version').textContent='网易 UU · '+d.version
  el('state').textContent=d.running?'插件运行中':'插件未运行'
  el('state').className=d.running?'on':''
+ el('start').hidden=d.running
+ el('stop').hidden=!d.running
+ el('pending').hidden=!d.pending
+ text('seconds',d.pending)
+ if(!last)setTimeout(sample,50)
+ await clients()
  el('updated').textContent='更新于 '+new Date().toLocaleTimeString()
 }
 async function run(path,data){
  if(busy)return
  busy=true
  document.querySelectorAll('button').forEach(b=>b.disabled=true)
- message()
+ if(path){message();notify()}
  try{
   if(path){
    await request(path,data)
    el('auth').reset()
   }
   await refresh()
+  if(path==='update')notify('检查完成。结果见下方插件日志。')
  }catch(e){
   message(e.message)
   if(path)await refresh().catch(()=>{})
@@ -121,6 +424,7 @@ el('logout').onclick=()=>run('logout',{})
 el('restart').onclick=()=>{if(confirm('重启会中断正在进行的加速，继续吗？'))run('restart',{})}
 el('update').onclick=()=>{if(confirm('有新版时将更新并重启 UU 插件，继续吗？'))run('update',{})}
 run()
+setInterval(sample,2000)
 setInterval(()=>{if(!el('dashboard').hidden)run()},5000)
 </script>
 </html>

@@ -70,6 +70,66 @@ def web_test(shell, https, ssh, tmp):
                              "root@127.0.0.1", "id -u"], input=password+chr(10),
                             capture_output=True, text=True, timeout=15)
     assert result.stdout.strip() == "0", result.stderr
+    assert json.loads(request("/stats"))["disk"] > 0
+    assert isinstance(json.loads(request("/devices"))["devices"], list)
+    network = json.loads(request("/network"))
+    assert network["LAN"]["Mode"] == "dhcp"
+    request("/network", {"Network": {"LAN": {"Mode": "invalid"}}}, 400)
+    request("/upgrade", {}, 400)
+    request("/reboot", {}, 400)
+    new_password = secrets.token_hex(15)
+    request("/password", {"old": password, "new": new_password}, 204)
+    request("/login", login, 401)
+    request("/login", dict(login, password=new_password), 204)
+    if os.getenv("UU_ADMIN_TEST"):
+        network["LAN"] = {"Mode": "static", "CIDR": "10.0.3.15/24"}
+        request("/network", {"Network": network}, 204)
+        time.sleep(6)
+        assert shell("uci get network.lan.proto") == "static"
+        request("/login", dict(login, password=new_password), 204)
+        assert json.loads(request("/status"))["pending"] > 0
+        if os.getenv("UU_TIMEOUT_TEST") == "1":
+            time.sleep(123)
+        else:
+            request("/rollback", {}, 204)
+            time.sleep(7)
+        assert shell("uci get network.lan.proto") == "dhcp"
+        request("/login", dict(login, password=new_password), 204)
+        # Exercise the local image preflight entirely inside this throwaway VM.
+        fw = Path(os.environ["UU_ADMIN_TEST"]).read_bytes()
+        sha = hashlib.sha256(fw).hexdigest()
+        name = "openwrt-" + status["firmware"] + "-x86-64-generic-ext4-combined-efi.img.gz"
+        client = http.client.HTTPSConnection("127.0.0.1", https, timeout=60, context=ssl._create_unverified_context())
+        client.connect()
+        assert hashlib.sha256(client.sock.getpeercert(binary_form=True)).hexdigest().upper() == fingerprint
+        headers = {"Cookie": cookie, "Origin": "https://10.0.3.15", "Host": "10.0.3.15",
+                   "Content-Type": "application/octet-stream"}
+        client.request("POST", f"/upload?name={name}&sha={sha}", fw, headers)
+        response = client.getresponse()
+        result = response.read()
+        client.close()
+        if response.status != 200:
+            print(result.decode(), shell("sysupgrade -T /tmp/uu-firmware.img.gz 2>&1"), flush=True)
+        assert response.status == 200
+        assert json.loads(result)["SHA256"] == sha
+        if os.getenv("UU_FLASH_TEST") == "1":
+            # Only web_test on an ephemeral disk under TemporaryDirectory calls this.
+            request("/upgrade", {"Confirm": "UPGRADE", "Image": json.loads(result)}, 204)
+            time.sleep(15)
+            for _ in range(80):
+                try:
+                    if not json.loads(request("/status"))["authenticated"]:
+                        break
+                except (OSError, http.client.HTTPException):
+                    pass
+                time.sleep(1)
+            else:
+                raise RuntimeError("Upgrade did not come back")
+            request("/login", dict(login, password=new_password), 204)
+            print("PASS firmware boot, TLS identity and password preservation", flush=True)
+            return status
+        request("/discard", {}, 204)
+        print("PASS password, network rollback, firmware preflight", flush=True)
     return status
 
 
@@ -142,6 +202,8 @@ def check(archive, tmp):
             print(archive.name, shell("uuctl status; uuctl log"), flush=True)
             assert shell("uci get dropbear.main.PasswordAuth") == "off"
             status = web_test(shell, https, ssh, tmp)
+            if os.getenv("UU_FLASH_TEST") == "1" and os.getenv("UU_ADMIN_TEST"):
+                return
             assert status["running"] and status["logs"], status
             assert status["firmware"] == archive.parent.name
             assert status["lan"] == "10.0.3.15" and status["wan"] == "10.0.2.15"
