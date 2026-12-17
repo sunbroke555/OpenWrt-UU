@@ -34,10 +34,11 @@ const (
 )
 
 type uuAccountConfig struct {
-	UUSessID string              `json:"uu_sess_id"`
-	DeviceID string              `json:"device_id,omitempty"`
-	RouterSN string              `json:"router_sn,omitempty"`
-	Pinned   map[string][]string `json:"pinned,omitempty"`
+	UUSessID    string                       `json:"uu_sess_id"`
+	DeviceID    string                       `json:"device_id,omitempty"`
+	RouterSN    string                       `json:"router_sn,omitempty"`
+	Pinned      map[string][]string          `json:"pinned,omitempty"`
+	DeviceTypes map[string]map[string]string `json:"device_types,omitempty"`
 }
 
 type uuRouterInfo struct {
@@ -818,6 +819,413 @@ func (u *uuController) RefreshLatency(ctx context.Context, _ string) error {
 	return nil
 }
 
+func uuValidPlatform(p string) bool {
+	switch p {
+	case "switch", "switch2", "switch_cn", "ps4", "ps5", "xbox", "xboxx", "xboxs", "steam_deck", "pc", "windows":
+		return true
+	}
+	return false
+}
+
+func (u *uuController) effectivePlatformLocked(deviceID, detected string) string {
+	scope := u.routerSN
+	if scope == "" {
+		scope = "_default"
+	}
+	if m := u.cfg.DeviceTypes[scope]; m != nil {
+		if ov := strings.TrimSpace(m[deviceID]); uuValidPlatform(ov) {
+			return ov
+		}
+	}
+	return strings.TrimSpace(detected)
+}
+
+func (u *uuController) findDeviceLocked(ctx context.Context, deviceID string) (*uuDeviceInfo, bool, error) {
+	var devs uuDevicesResp
+	if err := u.doJSON(ctx, http.MethodGet, "/api/devices/", nil, u.cfg.UUSessID, u.sess, &devs); err != nil {
+		return nil, false, err
+	}
+	for _, d := range devs.Devices {
+		if uuDeviceKey(d.DeviceInfo) == deviceID {
+			info := d.DeviceInfo
+			accing := d.AccStatus == "acced" || d.DeviceInfo.Acced
+			return &info, accing, nil
+		}
+	}
+	return nil, false, errors.New("未找到目标主机")
+}
+
+func parseNodeListRaw(raw []byte) ([]gameAccNode, error) {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return nil, err
+	}
+	if stRaw, ok := root["status"]; ok {
+		var st string
+		_ = json.Unmarshal(stRaw, &st)
+		if st != "" && st != "ok" {
+			var msg string
+			if mRaw, ok := root["message"]; ok {
+				_ = json.Unmarshal(mRaw, &msg)
+			}
+			if msg != "" {
+				return nil, errors.New(msg)
+			}
+			return nil, errors.New("获取加速节点列表失败")
+		}
+	}
+	type rawNode struct {
+		ID          string  `json:"id"`
+		NodeID      string  `json:"node_id"`
+		Name        string  `json:"name"`
+		NodeName    string  `json:"node_name"`
+		LineID      string  `json:"line_id"`
+		AccLineID   string  `json:"acc_line_id"`
+		LineName    string  `json:"line_name"`
+		AccLineName string  `json:"acc_line_name"`
+		Latency     int     `json:"latency"`
+		RTT         int     `json:"rtt"`
+		Loss        float64 `json:"loss"`
+		Nodes       []struct {
+			ID       string  `json:"id"`
+			NodeID   string  `json:"node_id"`
+			Name     string  `json:"name"`
+			NodeName string  `json:"node_name"`
+			LineID   string  `json:"line_id"`
+			LineName string  `json:"line_name"`
+			Latency  int     `json:"latency"`
+			RTT      int     `json:"rtt"`
+			Loss     float64 `json:"loss"`
+		} `json:"nodes"`
+	}
+	var buckets [][]rawNode
+	for _, key := range []string{"acc_line_list", "lines", "nodes", "node_list", "data"} {
+		if b, ok := root[key]; ok {
+			var arr []rawNode
+			if json.Unmarshal(b, &arr) == nil && len(arr) > 0 {
+				buckets = append(buckets, arr)
+			} else {
+				var nested map[string]json.RawMessage
+				if json.Unmarshal(b, &nested) == nil {
+					for _, sub := range []string{"acc_line_list", "lines", "nodes", "list"} {
+						if sb, ok := nested[sub]; ok {
+							var sarr []rawNode
+							if json.Unmarshal(sb, &sarr) == nil && len(sarr) > 0 {
+								buckets = append(buckets, sarr)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	seen := make(map[string]bool)
+	out := make([]gameAccNode, 0)
+	add := func(n gameAccNode) {
+		if n.ID == "" && n.LineID == "" {
+			return
+		}
+		if n.Name == "" {
+			n.Name = n.LineName
+		}
+		if n.Name == "" {
+			n.Name = n.ID
+		}
+		dedup := n.ID + "|" + n.LineID
+		if seen[dedup] {
+			return
+		}
+		seen[dedup] = true
+		out = append(out, n)
+	}
+	for _, arr := range buckets {
+		for _, item := range arr {
+			lineID := item.AccLineID
+			if lineID == "" {
+				lineID = item.LineID
+			}
+			lineName := item.AccLineName
+			if lineName == "" {
+				lineName = item.LineName
+			}
+			if len(item.Nodes) > 0 {
+				for _, sub := range item.Nodes {
+					nid := sub.NodeID
+					if nid == "" {
+						nid = sub.ID
+					}
+					nname := sub.NodeName
+					if nname == "" {
+						nname = sub.Name
+					}
+					lid := sub.LineID
+					if lid == "" {
+						lid = lineID
+					}
+					lname := sub.LineName
+					if lname == "" {
+						lname = lineName
+					}
+					lat := sub.Latency
+					if lat <= 0 {
+						lat = sub.RTT
+					}
+					add(gameAccNode{ID: nid, LineID: lid, Name: nname, LineName: lname, Latency: lat, Loss: sub.Loss})
+				}
+				continue
+			}
+			nid := item.NodeID
+			if nid == "" {
+				nid = item.ID
+			}
+			nname := item.NodeName
+			if nname == "" {
+				nname = item.Name
+			}
+			lat := item.Latency
+			if lat <= 0 {
+				lat = item.RTT
+			}
+			add(gameAccNode{ID: nid, LineID: lineID, Name: nname, LineName: lineName, Latency: lat, Loss: item.Loss})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		li, lj := out[i].Latency, out[j].Latency
+		if li > 0 && lj > 0 {
+			return li < lj
+		}
+		if li > 0 {
+			return true
+		}
+		if lj > 0 {
+			return false
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
+// ListNodes retrieves available acceleration lines/nodes for an accelerating device.
+func (u *uuController) ListNodes(ctx context.Context, deviceID string, refresh bool) ([]gameAccNode, error) {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" || strings.ContainsAny(deviceID, "\r\n\x00") {
+		return nil, errors.New("目标设备无效")
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if err := u.loadConfigLocked(); err != nil {
+		return nil, err
+	}
+	if err := u.ensureSessionLocked(ctx); err != nil {
+		return nil, err
+	}
+	targetInfo, accing, err := u.findDeviceLocked(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if !accing {
+		return nil, errors.New("主机未处于加速状态，请先开启加速后再切换节点")
+	}
+	if refresh {
+		_ = u.doJSON(ctx, http.MethodPost, "/api/node/acc-line-latency/refresh", map[string]any{
+			"deviceinfo": targetInfo,
+		}, u.cfg.UUSessID, u.sess, nil)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+	var raw json.RawMessage
+	if err := u.doJSON(ctx, http.MethodPost, "/api/node/list-acc-line", map[string]any{
+		"deviceinfo": targetInfo,
+		"page":       1,
+		"page_size":  40,
+	}, u.cfg.UUSessID, u.sess, &raw); err != nil {
+		return nil, errors.New("获取加速节点列表失败")
+	}
+	nodes, err := parseNodeListRaw(raw)
+	if err != nil {
+		return nil, err
+	}
+	return nodes, nil
+}
+
+// SwitchNode switches an active device to a specific UU node/line or back to automatic selection.
+func (u *uuController) SwitchNode(ctx context.Context, deviceID, nodeID, lineID string, autoNode bool) error {
+	deviceID = strings.TrimSpace(deviceID)
+	nodeID = strings.TrimSpace(nodeID)
+	lineID = strings.TrimSpace(lineID)
+	if deviceID == "" || strings.ContainsAny(deviceID, "\r\n\x00") {
+		return errors.New("目标设备无效")
+	}
+	if !autoNode && nodeID == "" && lineID == "" {
+		return errors.New("请选择目标加速节点")
+	}
+	if strings.ContainsAny(nodeID+lineID, "\r\n\x00") {
+		return errors.New("节点参数无效")
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if err := u.loadConfigLocked(); err != nil {
+		return err
+	}
+	if err := u.ensureSessionLocked(ctx); err != nil {
+		return err
+	}
+	targetInfo, accing, err := u.findDeviceLocked(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	if !accing {
+		return errors.New("主机未处于加速状态，无法切换节点")
+	}
+	if err := u.doJSON(ctx, http.MethodPost, "/api/stop-acc", map[string]any{
+		"deviceinfo": targetInfo,
+		"stop_rtmp":  true,
+	}, u.cfg.UUSessID, u.sess, nil); err != nil {
+		return errors.New("切换节点前停止当前加速失败")
+	}
+	accBody := map[string]any{
+		"enable_stop_acc": true,
+		"deviceinfo":      targetInfo,
+	}
+	if !autoNode {
+		nodeObj := map[string]any{}
+		if nodeID != "" {
+			nodeObj["id"] = nodeID
+		}
+		if lineID != "" {
+			nodeObj["line_id"] = lineID
+		}
+		accBody["acc_node"] = nodeObj
+	}
+	for range 15 {
+		var accRes struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		}
+		if err := u.doJSON(ctx, http.MethodPost, "/api/acc", accBody, u.cfg.UUSessID, u.sess, &accRes); err != nil {
+			return errors.New("切换加速节点失败")
+		}
+		if accRes.Status == "ok" {
+			return nil
+		}
+		if accRes.Status != "stopping" {
+			if accRes.Message != "" {
+				return errors.New(accRes.Message)
+			}
+			return fmt.Errorf("切换加速节点失败: %s", accRes.Status)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+	return errors.New("切换加速节点超时")
+}
+
+// RenameDevice updates the device's custom display name on NetEase UU cloud via /api/devicesetting/set-name.
+func (u *uuController) RenameDevice(ctx context.Context, deviceID, name string) error {
+	deviceID = strings.TrimSpace(deviceID)
+	name = strings.TrimSpace(name)
+	if deviceID == "" || strings.ContainsAny(deviceID, "\r\n\x00") {
+		return errors.New("目标设备无效")
+	}
+	if name == "" || len([]rune(name)) > 40 || strings.ContainsAny(name, "\r\n\x00") {
+		return errors.New("设备名称需为 1-40 个字符")
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if err := u.loadConfigLocked(); err != nil {
+		return err
+	}
+	if err := u.ensureSessionLocked(ctx); err != nil {
+		return err
+	}
+	targetInfo, _, err := u.findDeviceLocked(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	var res struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}
+	if err := u.doJSON(ctx, http.MethodPost, "/api/devicesetting/set-name", map[string]any{
+		"deviceinfo": targetInfo,
+		"name":       name,
+	}, u.cfg.UUSessID, u.sess, &res); err != nil {
+		return errors.New("修改设备名称失败")
+	}
+	if res.Status != "" && res.Status != "ok" {
+		if res.Message != "" {
+			return errors.New(res.Message)
+		}
+		return errors.New("修改设备名称失败")
+	}
+	return nil
+}
+
+// SetDevicePlatform persists a local per-router game catalog platform override for a device (or clears it when empty/"auto").
+func (u *uuController) SetDevicePlatform(ctx context.Context, deviceID, platform string) error {
+	deviceID = strings.TrimSpace(deviceID)
+	platform = strings.ToLower(strings.TrimSpace(platform))
+	if deviceID == "" || strings.ContainsAny(deviceID, "\r\n\x00") {
+		return errors.New("目标设备无效")
+	}
+	if platform == "auto" {
+		platform = ""
+	}
+	if platform != "" && !uuValidPlatform(platform) {
+		return errors.New("不支持的设备平台类型")
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if err := u.loadConfigLocked(); err != nil {
+		return err
+	}
+	if u.cfg.UUSessID == "" {
+		return errors.New("尚未登录网易 UU 账号")
+	}
+	if err := u.ensureSessionLocked(ctx); err != nil {
+		return err
+	}
+	scope := u.routerSN
+	if scope == "" {
+		scope = "_default"
+	}
+	nextTypes := make(map[string]map[string]string, len(u.cfg.DeviceTypes)+1)
+	for k, m := range u.cfg.DeviceTypes {
+		cp := make(map[string]string, len(m))
+		for dk, dv := range m {
+			cp[dk] = dv
+		}
+		nextTypes[k] = cp
+	}
+	if platform == "" {
+		if m := nextTypes[scope]; m != nil {
+			delete(m, deviceID)
+			if len(m) == 0 {
+				delete(nextTypes, scope)
+			}
+		}
+	} else {
+		if nextTypes[scope] == nil {
+			nextTypes[scope] = make(map[string]string)
+		}
+		nextTypes[scope][deviceID] = platform
+	}
+	cfg := u.cfg
+	cfg.DeviceTypes = nextTypes
+	prevSN, prevType, prevRouters, prevSess, prevCat := u.routerSN, u.routerType, u.routers, u.sess, u.catalog
+	if err := u.saveConfigLocked(cfg, false); err != nil {
+		return err
+	}
+	u.routerSN, u.routerType, u.routers, u.sess, u.catalog = prevSN, prevType, prevRouters, prevSess, prevCat
+	return nil
+}
+
 // Configure updates or clears the saved NetEase UU session credentials.
 func (u *uuController) Configure(ctx context.Context, in gameAccountInput) error {
 	u.mu.Lock()
@@ -1055,6 +1463,9 @@ type uuAccDetailResp struct {
 	Status string `json:"status"`
 	Detail struct {
 		AccNode struct {
+			ID               string  `json:"id"`
+			NodeID           string  `json:"node_id"`
+			LineID           string  `json:"line_id"`
 			Name             string  `json:"name"`
 			LineName         string  `json:"line_name"`
 			DisplayScoreName string  `json:"display_score_name"`
@@ -1148,7 +1559,13 @@ func (u *uuController) fetchAccDetailLocked(ctx context.Context, info uuDeviceIn
 	if rtt <= 0 && d.AccNode.Name == "" && d.NATType == "" {
 		return nil
 	}
+	nodeID := d.AccNode.NodeID
+	if nodeID == "" {
+		nodeID = d.AccNode.ID
+	}
 	return &gameAccDetail{
+		NodeID:         nodeID,
+		LineID:         d.AccNode.LineID,
 		NodeName:       d.AccNode.Name,
 		LineName:       d.AccNode.LineName,
 		ScoreName:      d.AccNode.DisplayScoreName,
@@ -1490,10 +1907,11 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 		routes := make([]gameRoute, 0)
 		var gameMeta map[string]gameInfo
 		routesError := false
-		if d.DeviceInfo.Type != "" {
-			if failedPlatforms[d.DeviceInfo.Type] {
+		effPlatform := u.effectivePlatformLocked(key, d.DeviceInfo.Type)
+		if effPlatform != "" {
+			if failedPlatforms[effPlatform] {
 				routesError = true
-			} else if cat, err := u.fetchCatalogLocked(ctx, d.DeviceInfo.Type); err == nil {
+			} else if cat, err := u.fetchCatalogLocked(ctx, effPlatform); err == nil {
 				if cat.routes != nil {
 					routes = cat.routes
 				}
@@ -1501,7 +1919,7 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 					gameMeta = cat.meta
 				}
 			} else {
-				failedPlatforms[d.DeviceInfo.Type] = true
+				failedPlatforms[effPlatform] = true
 				routesError = true
 			}
 		}
@@ -1531,10 +1949,12 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 		favorite := localPins[key]
 
 		out = append(out, gameDevice{
-			ID:            key,
-			Name:          name,
-			IP:            d.DeviceInfo.IP,
-			Online:        online,
+			ID:               key,
+			Name:             name,
+			IP:               d.DeviceInfo.IP,
+			Platform:         effPlatform,
+			DetectedPlatform: d.DeviceInfo.Type,
+			Online:           online,
 			OnlineUnknown: onlineUnknown,
 			Active:        active,
 			ActiveRoute:   activeRoute,
@@ -1686,7 +2106,8 @@ func (u *uuController) Apply(ctx context.Context, cmd gameCommand) error {
 		}
 	} else {
 		gameID, zoneID, serverID := parts[0], parts[1], parts[2]
-		cat, err := u.fetchCatalogLocked(ctx, targetInfo.Type)
+		effPlatform := u.effectivePlatformLocked(cmd.Device, targetInfo.Type)
+		cat, err := u.fetchCatalogLocked(ctx, effPlatform)
 		if err != nil {
 			return err
 		}

@@ -21,10 +21,10 @@ const demo={limit:2,routerSn:'openwrt-main',refreshInterval:30,
  routers:[{sn:'openwrt-main',name:'OpenWrt 主路由',type:'openwrt',version:'v14.14.4',active:true,current:true},{sn:'openwrt-study',name:'书房旁路由',type:'openwrt',version:'v14.14.4',active:true,current:false}],
  membership:{nickname:'UU玩家',vip:'yes',active:true,expireTime:1817263343000,remainSeconds:19775441,maxDevices:2,maxAutoAcc:2},
  devices:[
-  mockDevice('sw','Switch',10,['斯普拉遁 涂击队','马力欧卡丁车 8 豪华版','集合啦！动物森友会','任天堂明星大乱斗'],'sw-0-0',true,{accDuration:4325,hasDuration:true,autoAcc:true,favorite:true,gameMeta:{'斯普拉遁 涂击队':{letter:'S',hot:98,search:'splatoon;splt;spu'},'马力欧卡丁车 8 豪华版':{letter:'M',hot:90,search:'mario kart 8;mk8;maliou'},'集合啦！动物森友会':{letter:'J',hot:85,search:'animal crossing;acnh;dongsen'},'任天堂明星大乱斗':{letter:'R',hot:80,search:'smash bros;ssbu;daluandou'}},accDetail:{nodeName:'日本东京01',lineName:'华东-东京专线',scoreName:'最优',rtt:42,loss:0,natType:'A',deviceToRouter:2,routerToAcc:18,accToGame:22}}),
-  mockDevice('ps','PlayStation 5',11,['怪物猎人 荒野','街头霸王 6','艾尔登法环']),
-  mockDevice('xb','Xbox Series X',12,['极限竞速 地平线 5','光环 无限']),
-  mockDevice('deck','Steam Deck',13,['星露谷物语'], '',false)
+  mockDevice('sw','Switch',10,['斯普拉遁 涂击队','马力欧卡丁车 8 豪华版','集合啦！动物森友会','任天堂明星大乱斗'],'sw-0-0',true,{platform:'switch',detectedPlatform:'switch',accDuration:4325,hasDuration:true,autoAcc:true,favorite:true,gameMeta:{'斯普拉遁 涂击队':{letter:'S',hot:98,search:'splatoon;splt;spu'},'马力欧卡丁车 8 豪华版':{letter:'M',hot:90,search:'mario kart 8;mk8;maliou'},'集合啦！动物森友会':{letter:'J',hot:85,search:'animal crossing;acnh;dongsen'},'任天堂明星大乱斗':{letter:'R',hot:80,search:'smash bros;ssbu;daluandou'}},accDetail:{nodeId:'jp-tyo-01',lineId:'line-ec-tyo',nodeName:'日本东京01',lineName:'华东-东京专线',scoreName:'最优',rtt:42,loss:0,natType:'A',deviceToRouter:2,routerToAcc:18,accToGame:22}}),
+  mockDevice('ps','PlayStation 5',11,['怪物猎人 荒野','街头霸王 6','艾尔登法环'],'',true,{platform:'ps5',detectedPlatform:'ps5'}),
+  mockDevice('xb','Xbox Series X',12,['极限竞速 地平线 5','光环 无限'],'',true,{platform:'xboxx',detectedPlatform:'xboxx'}),
+  mockDevice('deck','Steam Deck',13,['星露谷物语'], '',false,{platform:'steam_deck',detectedPlatform:'steam_deck'})
  ]}
 saveAccount=async payload=>{
  if(payload?.action==='send-code')return {status:'ok'}
@@ -41,6 +41,25 @@ saveAccount=async payload=>{
  }else if(payload?.action==='refresh-latency'){
   const d=demo.devices.find(x=>x.id===payload.device)
   if(d&&d.accDetail)d.accDetail.rtt=38+Math.floor(Math.random()*8)
+ }else if(payload?.action==='list-nodes'){
+  return {nodes:[
+   {id:'jp-tyo-01',lineId:'line-ec-tyo',name:'日本东京01',lineName:'华东-东京专线',latency:42,loss:0},
+   {id:'jp-osa-02',lineId:'line-ec-osa',name:'日本大阪02',lineName:'华东-大阪专线',latency:49,loss:0},
+   {id:'hk-01',lineId:'line-sc-hk',name:'中国香港01',lineName:'华南-香港直连',latency:34,loss:0},
+   {id:'us-la-03',lineId:'line-us-la',name:'美西洛杉矶03',lineName:'沪美专线',latency:142,loss:0}
+  ]}
+ }else if(payload?.action==='switch-node'){
+  const d=demo.devices.find(x=>x.id===payload.device)
+  if(d&&d.accDetail){
+   if(payload.autoNode){d.accDetail.nodeId='jp-tyo-01';d.accDetail.nodeName='日本东京01';d.accDetail.rtt=42}
+   else{d.accDetail.nodeId=payload.nodeId;d.accDetail.nodeName=payload.nodeId==='hk-01'?'中国香港01':payload.nodeId==='jp-osa-02'?'日本大阪02':'美西洛杉矶03';d.accDetail.rtt=payload.nodeId==='hk-01'?34:payload.nodeId==='jp-osa-02'?49:142}
+  }
+ }else if(payload?.action==='rename-device'){
+  const d=demo.devices.find(x=>x.id===payload.device)
+  if(d&&payload.name)d.name=payload.name
+ }else if(payload?.action==='set-device-type'){
+  const d=demo.devices.find(x=>x.id===payload.device)
+  if(d)d.platform=payload.platform==='auto'?d.detectedPlatform:payload.platform
  }
  return JSON.parse(JSON.stringify(demo))
 }

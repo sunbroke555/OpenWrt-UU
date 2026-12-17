@@ -939,3 +939,184 @@ func TestUUAreaModeCatalogAndApply(t *testing.T) {
 		t.Fatalf("expected active=area|jp, got %q", st.Devices[0].Active)
 	}
 }
+
+func TestUUNodeSwitchAndDeviceEdit(t *testing.T) {
+	devName := "Switch"
+	var lastAccReq map[string]any
+	var lastRenameReq map[string]any
+	refreshedLines := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/routers/":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "routers": []map[string]any{{"sn": "aa:bb:cc:dd:ee:ff.test", "type": "openwrt", "active": true}}})
+		case "/api/sess":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "sess": "s-node"})
+		case "/api/login-uu-sess", "/api/status", "/api/devicesetting/all-devices", "/api/stop-acc":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/userinfo":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "vip": "yes", "max_devices": 2})
+		case "/api/devices/":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"online": true,
+				"devices": []map[string]any{{
+					"acc_status": "acced",
+					"name":       devName,
+					"deviceinfo": map[string]any{"acc_duration": 200, "acced": true, "ip": "192.168.0.158", "mac": "aa:00:00:00:00:01", "type": "switch"},
+				}},
+				"game_mode_setting": map[string]any{
+					"device_setting": map[string]any{
+						"switch-aa:00:00:00:00:01": map[string]any{"acc_mode": "area", "area_name": "jp"},
+					},
+				},
+			})
+		case "/api/acc-detail":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"detail": map[string]any{
+					"nat_type": "A",
+					"acc_node": map[string]any{"id": "n1", "line_id": "l1", "name": "东京01", "line_name": "华东-东京", "latency": 45},
+				},
+			})
+		case "/api/node/acc-line-latency/refresh":
+			refreshedLines = true
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/node/list-acc-line":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"acc_line_list": []map[string]any{
+					{
+						"acc_line_id":   "l2",
+						"acc_line_name": "华南-大阪",
+						"nodes": []map[string]any{
+							{"node_id": "n2", "node_name": "大阪02", "latency": 58, "loss": 0},
+						},
+					},
+					{
+						"acc_line_id":   "l1",
+						"acc_line_name": "华东-东京",
+						"node_id":       "n1",
+						"node_name":     "东京01",
+						"latency":       39,
+						"loss":          0,
+					},
+				},
+			})
+		case "/api/acc":
+			lastAccReq = nil
+			json.NewDecoder(r.Body).Decode(&lastAccReq)
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/devicesetting/set-name":
+			lastRenameReq = nil
+			json.NewDecoder(r.Body).Decode(&lastRenameReq)
+			if n, ok := lastRenameReq["name"].(string); ok {
+				devName = n
+			}
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/areas/":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "areas": []map[string]any{}})
+		case "/api/gamelist":
+			plat := r.URL.Query().Get("platform")
+			gname := "Switch独占"
+			if plat == "ps5" {
+				gname = "PS5独占"
+			}
+			json.NewEncoder(w).Encode(map[string]any{
+				"status":   "ok",
+				"gamelist": map[string]any{plat: map[string]any{"G": []map[string]any{{"game_id": "g-" + plat, "game_name": gname}}}},
+				"zonelist": map[string]any{"g-" + plat: []map[string]any{{"zone_id": "z1", "zone_name": "日本"}}},
+				"serverlist": map[string]any{"z1": []map[string]any{{"server_id": "s1", "server_name": "东京"}}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u := newUUController()
+	u.baseURL = srv.URL
+	u.configPath = filepath.Join(t.TempDir(), "uu-account.json")
+	u.lanMAC = func() string { return "aa:bb:cc:dd:ee:ff" }
+	u.lanOnline = func(_ context.Context, _ []uuDeviceInfo) (map[string]bool, bool) {
+		return map[string]bool{"switch-aa:00:00:00:00:01": true}, true
+	}
+	a := auth{controller: u}
+
+	// Configure session
+	rec := httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"sessId":"1234567890abcdef"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("configure failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 1. List nodes with latency refresh
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"list-nodes","device":"switch-aa:00:00:00:00:01","refresh":true}`)))
+	if rec.Code != 200 {
+		t.Fatalf("list-nodes failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var nodeRes struct {
+		Nodes []gameAccNode `json:"nodes"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &nodeRes)
+	if !refreshedLines || len(nodeRes.Nodes) != 2 || nodeRes.Nodes[0].ID != "n1" || nodeRes.Nodes[0].Latency != 39 || nodeRes.Nodes[1].ID != "n2" {
+		t.Fatalf("unexpected sorted nodes: refreshed=%v nodes=%+v", refreshedLines, nodeRes.Nodes)
+	}
+
+	// 2. Switch to specific manual node
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"switch-node","device":"switch-aa:00:00:00:00:01","nodeId":"n2","lineId":"l2"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("switch-node failed: %d %s", rec.Code, rec.Body.String())
+	}
+	accNode, ok := lastAccReq["acc_node"].(map[string]any)
+	if !ok || accNode["id"] != "n2" || accNode["line_id"] != "l2" {
+		t.Fatalf("expected acc_node={id:n2,line_id:l2}, got %+v", lastAccReq)
+	}
+
+	// 3. Switch back to auto node
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"switch-node","device":"switch-aa:00:00:00:00:01","autoNode":true}`)))
+	if rec.Code != 200 {
+		t.Fatalf("auto switch-node failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, hasNode := lastAccReq["acc_node"]; hasNode {
+		t.Fatalf("expected acc_node omitted on autoNode=true, got %+v", lastAccReq)
+	}
+
+	// 4. Rename device on cloud
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"rename-device","device":"switch-aa:00:00:00:00:01","name":"客厅 Switch"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("rename-device failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var st gameState
+	json.Unmarshal(rec.Body.Bytes(), &st)
+	if lastRenameReq["name"] != "客厅 Switch" || st.Devices[0].Name != "客厅 Switch" {
+		t.Fatalf("rename mismatch: req=%+v dev=%+v", lastRenameReq, st.Devices[0].Name)
+	}
+
+	// 5. Override device platform type -> ps5 catalog
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"set-device-type","device":"switch-aa:00:00:00:00:01","platform":"ps5"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("set-device-type failed: %d %s", rec.Code, rec.Body.String())
+	}
+	st = gameState{}
+	json.Unmarshal(rec.Body.Bytes(), &st)
+	if st.Devices[0].Platform != "ps5" || st.Devices[0].DetectedPlatform != "switch" || len(st.Devices[0].Routes) != 1 || st.Devices[0].Routes[0].Game != "PS5独占" {
+		t.Fatalf("unexpected platform override result: %+v", st.Devices[0])
+	}
+
+	// 6. Reset platform back to auto
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"set-device-type","device":"switch-aa:00:00:00:00:01","platform":"auto"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("reset device-type failed: %d %s", rec.Code, rec.Body.String())
+	}
+	st = gameState{}
+	json.Unmarshal(rec.Body.Bytes(), &st)
+	if st.Devices[0].Platform != "switch" || st.Devices[0].Routes[0].Game != "Switch独占" {
+		t.Fatalf("unexpected reset platform result: %+v", st.Devices[0])
+	}
+}

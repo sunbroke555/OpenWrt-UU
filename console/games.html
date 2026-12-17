@@ -236,7 +236,35 @@ article.stage{padding:clamp(16px,2.2vw,22px)}
 #accMetrics{font:600 13px/1.45 var(--font-mono);color:var(--fg)}
 #accNode,#accHops{font-size:12px;color:var(--muted)}
 #accHops{font-family:var(--font-mono)}
-#pingNodeBtn{min-height:28px;padding:3px 10px;font-size:12px;border-radius:var(--radius-sm)}
+#pingNodeBtn,#nodesBtn{min-height:28px;padding:3px 10px;font-size:12px;border-radius:var(--radius-sm)}
+.q-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+
+/* Inline Device Edit & Node Picker Drawers */
+.sub-panel{margin-top:12px;padding:13px 14px;border-radius:var(--radius-lg);background:var(--bg);border:1px solid var(--border-strong);display:grid;gap:10px}
+.sub-panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.sub-panel-head strong{font-size:13.5px}
+.sub-panel-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sub-panel-actions button{min-height:28px;padding:3px 10px;font-size:12px}
+.edit-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.edit-grid>div{min-width:0}
+.edit-grid label{margin:0 0 6px;font-size:12.5px}
+.edit-row{display:flex;gap:8px;align-items:center}
+.edit-row input,.edit-row select{min-height:36px;padding:6px 10px;font-size:13.5px}
+.edit-row button{min-height:36px;padding:5px 12px;font-size:13px;flex-shrink:0}
+#nodeSearch{min-height:34px;padding:6px 10px;font-size:13px}
+#nodeList{max-height:210px;overflow-y:auto;display:grid;gap:5px;padding-right:2px}
+.node-item{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:left;min-height:42px;padding:7px 10px;border-radius:var(--radius-md);background:var(--surface);border:1px solid var(--border)}
+.node-item:hover:enabled{background:var(--secondary);border-color:var(--border-strong)}
+.node-item.is-cur{background:var(--primary-soft);border-color:color-mix(in srgb,var(--primary-accent) 45%,transparent)}
+.node-main{min-width:0;display:grid;gap:2px}
+.node-main strong{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.node-main small{font-size:11.5px}
+.node-stat{display:flex;align-items:center;gap:8px;flex-shrink:0;font:600 12px/1 var(--font-mono)}
+.lat-good{color:var(--success-accent)}
+.lat-mid{color:var(--warning-accent)}
+.lat-bad{color:var(--danger-accent)}
+#editDevBtn{min-height:32px;padding:4px 12px;font-size:12.5px}
+#platformPill{padding:2px 8px;font-size:11.5px}
 
 /* Device Options Bar */
 .dev-opts{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;margin-top:10px;padding:8px 13px;border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--bg)}
@@ -274,9 +302,9 @@ article.stage{padding:clamp(16px,2.2vw,22px)}
 .g-icon{width:34px;height:34px;border-radius:8px;flex-shrink:0;overflow:hidden;display:grid;place-items:center;background:var(--secondary);border:1px solid var(--border);font:600 13.5px/1 var(--font-display);color:var(--primary-accent)}
 .g-icon img{width:100%;height:100%;object-fit:cover;display:block}
 .g-name{font-size:13.5px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-#list .g-tag{font-size:11px;padding:1px 7px;border-radius:99px;flex-shrink:0;font-weight:600}
-#list .g-tag.picked{background:var(--primary);color:var(--primary-fg)}
-#list .g-tag.live{background:var(--success-soft);color:var(--success-accent)}
+.g-tag{font-size:11px;padding:1px 7px;border-radius:99px;flex-shrink:0;font-weight:600}
+.g-tag.picked{background:var(--primary);color:var(--primary-fg)}
+.g-tag.live{background:var(--success-soft);color:var(--success-accent)}
 .list-empty{grid-column:1/-1;padding:20px 14px;text-align:center;color:var(--muted);font-size:13px}
 
 /* Region & Server Choice Chips */
@@ -315,7 +343,7 @@ article.stage{padding:clamp(16px,2.2vw,22px)}
  #devices{display:flex;overflow-x:auto;gap:8px;padding:2px 0 4px}
  #devices button{flex:0 0 156px;padding:10px 11px}
  #devices .dev-desc{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:132px}
- .route-grid{grid-template-columns:1fr;gap:10px}
+ .route-grid,.edit-grid{grid-template-columns:1fr;gap:10px}
  #list{grid-template-columns:minmax(0,1fr)}
  input,select{font-size:16px}
  .mobile-nav{position:fixed;left:0;right:0;bottom:0;z-index:25;width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:4px 4px calc(6px + env(safe-area-inset-bottom));background:color-mix(in srgb,var(--surface) 94%,transparent);backdrop-filter:blur(14px);border-top:1px solid var(--border-strong)}
@@ -458,11 +486,48 @@ article.stage{padding:clamp(16px,2.2vw,22px)}
       <div class="stage-head">
        <div>
         <h2 id="name"></h2>
-        <div class="stage-id"><small id="ip"></small></div>
+        <div class="stage-id"><small id="ip"></small><span id="platformPill" class="pill" hidden></span></div>
        </div>
        <div class="stage-tools">
+        <button type="button" id="editDevBtn">编辑设备</button>
         <button type="button" id="favBtn">☆ 本地置顶</button>
        </div>
+      </div>
+
+      <div id="editDevBox" class="sub-panel" hidden>
+       <div class="sub-panel-head">
+        <strong>编辑设备信息</strong>
+        <div class="sub-panel-actions"><button type="button" id="closeEditDevBtn">关闭</button></div>
+       </div>
+       <div class="edit-grid">
+        <div>
+         <label for="devNameInput">设备名称（同步到网易 UU 云端）</label>
+         <div class="edit-row">
+          <input type="text" id="devNameInput" maxlength="40" autocomplete="off" placeholder="输入自定义设备名称">
+          <button type="button" id="saveDevNameBtn" class="primary">保存名称</button>
+         </div>
+        </div>
+        <div>
+         <label for="devTypeSelect">设备类型 / 游戏库平台</label>
+         <div class="edit-row">
+          <select id="devTypeSelect">
+           <option value="auto">自动识别（默认）</option>
+           <option value="switch">Nintendo Switch</option>
+           <option value="switch2">Nintendo Switch 2</option>
+           <option value="switch_cn">国行 Switch</option>
+           <option value="ps5">PlayStation 5</option>
+           <option value="ps4">PlayStation 4</option>
+           <option value="xboxx">Xbox Series X</option>
+           <option value="xboxs">Xbox Series S</option>
+           <option value="xbox">Xbox One</option>
+           <option value="steam_deck">Steam Deck</option>
+           <option value="pc">PC / Windows</option>
+          </select>
+          <button type="button" id="saveDevTypeBtn">应用类型</button>
+         </div>
+        </div>
+       </div>
+       <small class="muted">若设备被错误识别导致游戏列表不匹配，可在此切换游戏库平台（本机持久化保存，随时可切回自动识别）。</small>
       </div>
 
       <div id="current">
@@ -479,10 +544,25 @@ article.stage{padding:clamp(16px,2.2vw,22px)}
        <div id="accQuality" hidden>
         <div class="q-row">
          <span id="accMetrics"></span>
-         <button type="button" id="pingNodeBtn">刷新测速</button>
+         <div class="q-actions">
+          <button type="button" id="nodesBtn">切换节点</button>
+          <button type="button" id="pingNodeBtn">刷新测速</button>
+         </div>
         </div>
         <div id="accNode" hidden></div>
         <div id="accHops" hidden></div>
+        <div id="nodeBox" class="sub-panel" hidden>
+         <div class="sub-panel-head">
+          <strong>选择加速节点</strong>
+          <div class="sub-panel-actions">
+           <button type="button" id="autoNodeBtn">恢复自动选点</button>
+           <button type="button" id="refreshNodesBtn">刷新列表</button>
+           <button type="button" id="closeNodesBtn">关闭</button>
+          </div>
+         </div>
+         <input type="search" id="nodeSearch" autocomplete="off" placeholder="筛选节点或专线名称（如 东京 / 香港 / 移动）">
+         <div id="nodeList"></div>
+        </div>
        </div>
       </div>
 
@@ -602,8 +682,9 @@ el('railToggle').onclick=()=>{
 syncRailButton()
 
 let model,device,route,selectedId=null,selectedName='',busy=false,stale=true,syncFailed=false,favOnly=false,lastSyncMs=0,noteKind='',letterFilter=''
-let epoch=0,syncTimer=0,pollController=null,pollInFlight=false
+let epoch=0,syncTimer=0,pollController=null,pollInFlight=false,nodeListCache=[]
 const choices=new Map()
+const PLATFORM_LABELS={switch:'Switch',switch2:'Switch 2',switch_cn:'国行 Switch',ps5:'PS5',ps4:'PS4',xbox:'Xbox One',xboxx:'Xbox X',xboxs:'Xbox S',steam_deck:'Steam Deck',pc:'PC',windows:'Windows'}
 async function exchange(command,signal){
  const opts=command?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command),signal}:{cache:'no-store',signal}
  const response=await fetch('/game-control',opts)
@@ -857,6 +938,15 @@ function render(){
  el('detailBody').hidden=false
  el('name').textContent=device.name
  el('ip').textContent=device.ip||'未获取 IP'
+ const pp=el('platformPill')
+ const plat=device.platform||device.detectedPlatform||''
+ if(plat){
+  const label=PLATFORM_LABELS[plat]||plat
+  const overridden=Boolean(device.platform&&device.detectedPlatform&&device.platform!==device.detectedPlatform)
+  pp.textContent=overridden?label+'（手动指定）':label
+  pp.hidden=false
+ }else{pp.hidden=true}
+ if(!device.active){el('nodeBox').hidden=true;nodeListCache=[]}
  const active=current(device)
  el('current').classList.toggle('is-active',Boolean(device.active))
  const curIcon=el('curIcon')
@@ -881,6 +971,9 @@ function select(d){
  selectedName=d?d.name:''
  el('search').value=''
  letterFilter=''
+ el('editDevBox').hidden=true
+ el('nodeBox').hidden=true
+ nodeListCache=[]
  const list=deviceRoutes(d)
  const userPick=d?choices.get(d.id):null
  route=(userPick&&list.find(r=>r.id===userPick))||list.find(r=>r.id===d?.active)||list[0]||null
@@ -1011,7 +1104,9 @@ function buttons(){
   el('apply').disabled=true
   el('autoAccChk').disabled=true
   el('favBtn').disabled=true
+  el('editDevBtn').disabled=true
   el('pingNodeBtn').disabled=true
+  el('nodesBtn').disabled=true
   return
  }
  const listRoutes=deviceRoutes(device)
@@ -1022,7 +1117,13 @@ function buttons(){
  el('autoAccHint').hidden=!autoFull
  if(autoFull)el('autoAccHint').textContent='已达自动加速上限（'+autoAccUsed()+'/'+maxAuto+'），请先关闭其他设备的自动加速'
  el('favBtn').disabled=busy||stale
+ el('editDevBtn').disabled=busy||stale
  el('pingNodeBtn').disabled=busy||stale||!device.active
+ el('nodesBtn').disabled=busy||stale||!device.active
+ el('autoNodeBtn').disabled=busy||stale||!device.active
+ el('refreshNodesBtn').disabled=busy||stale||!device.active
+ el('saveDevNameBtn').disabled=busy||stale
+ el('saveDevTypeBtn').disabled=busy||stale
  const same=Boolean(route&&route.id===device.active)
  const q=el('search').value.trim().toLowerCase()
  const visible=Boolean(route&&gameMatchesFilter(device,route.game,q))
@@ -1139,7 +1240,7 @@ function scheduleSync(){
  syncTimer=setTimeout(()=>{
   syncTimer=0
   if(myEpoch!==epoch||!model||model.needsAuth)return
-  if(busy||pollInFlight||document.visibilityState!=='visible'||!el('authBox').hidden){
+  if(busy||pollInFlight||document.visibilityState!=='visible'||!el('authBox').hidden||!el('editDevBox').hidden||!el('nodeBox').hidden){
    scheduleSync()
    return
   }
@@ -1421,6 +1522,194 @@ async function refreshLatency(){
   note((e.message||'测速失败')+'，状态待确认，请刷新核实',true,'stale-error')
  }finally{if(myEpoch===epoch){busy=false;buttons();if(model&&!model.needsAuth)scheduleSync()}}
 }
+function renderNodeList(){
+ const box=el('nodeList')
+ const q=el('nodeSearch').value.trim().toLowerCase()
+ const items=nodeListCache.filter(n=>{
+  if(!q)return true
+  return (n.name||'').toLowerCase().includes(q)||(n.lineName||'').toLowerCase().includes(q)
+ })
+ if(!items.length){
+  const d=document.createElement('div')
+  d.className='list-empty'
+  d.textContent=nodeListCache.length?'没有匹配的加速节点':'暂未获取到可用加速节点，可点击「刷新列表」重试'
+  box.replaceChildren(d)
+  return
+ }
+ const curId=device?.accDetail?.nodeId||''
+ const curName=device?.accDetail?.nodeName||''
+ box.replaceChildren(...items.map(n=>{
+  const isCur=Boolean((curId&&n.id===curId)||(curName&&n.name===curName))
+  const b=document.createElement('button')
+  b.type='button'
+  b.className='node-item'+(isCur?' is-cur':'')
+  b.disabled=busy||stale||!device?.active
+  const main=document.createElement('span')
+  main.className='node-main'
+  const title=document.createElement('strong')
+  title.textContent=n.name||n.lineName||n.id
+  main.append(title)
+  if(n.lineName&&n.lineName!==n.name){
+   const sub=document.createElement('small')
+   sub.textContent=n.lineName
+   main.append(sub)
+  }
+  const stat=document.createElement('span')
+  stat.className='node-stat'
+  if(n.latency>0){
+   const lat=document.createElement('span')
+   lat.className=n.latency<60?'lat-good':n.latency<=120?'lat-mid':'lat-bad'
+   lat.textContent=n.latency+' ms'
+   stat.append(lat)
+  }
+  if(typeof n.loss==='number'&&n.loss>0){
+   const ls=document.createElement('small')
+   ls.textContent='丢包 '+n.loss+'%'
+   stat.append(ls)
+  }
+  if(isCur){
+   const tag=document.createElement('span')
+   tag.className='g-tag picked'
+   tag.textContent='当前'
+   stat.append(tag)
+  }
+  b.append(main,stat)
+  b.onclick=()=>chooseAccNode(n,false)
+  return b
+ }))
+}
+async function loadNodes(refresh=false){
+ if(busy||stale||!device||!device.active)return
+ invalidatePolls()
+ const myEpoch=epoch
+ busy=true
+ buttons()
+ el('nodeList').innerHTML='<div class="list-empty">正在读取可用加速节点…</div>'
+ try{
+  const res=await saveAccount({action:'list-nodes',device:device.id,refresh})
+  if(myEpoch!==epoch)return
+  nodeListCache=Array.isArray(res?.nodes)?res.nodes:[]
+  renderNodeList()
+  if(refresh)note('已刷新节点延迟列表')
+ }catch(e){
+  if(myEpoch!==epoch)return
+  nodeListCache=[]
+  const d=document.createElement('div')
+  d.className='list-empty'
+  d.textContent=e.message||'获取节点列表失败'
+  el('nodeList').replaceChildren(d)
+  note(e.message||'获取节点列表失败',true)
+ }finally{if(myEpoch===epoch){busy=false;buttons();renderNodeList()}}
+}
+async function chooseAccNode(node,autoNode){
+ if(busy||stale||!device||!device.active)return
+ const label=autoNode?'自动选择最优节点':(node?.name||node?.lineName||node?.id)
+ if(!confirm('切换加速节点为「'+label+'」会短暂中断当前加速，继续吗？'))return
+ invalidatePolls()
+ const myEpoch=epoch
+ busy=true
+ buttons()
+ note('正在切换加速节点…')
+ try{
+  const payload=autoNode?{action:'switch-node',device:device.id,autoNode:true}:{action:'switch-node',device:device.id,nodeId:node.id||'',lineId:node.lineId||''}
+  const next=await saveAccount(payload)
+  if(myEpoch!==epoch)return
+  el('nodeBox').hidden=true
+  nodeListCache=[]
+  applyState(next,{preserveUi:true})
+  note(autoNode?'已恢复自动选择最优节点':'已切换加速节点为 '+label)
+ }catch(e){
+  if(myEpoch!==epoch)return
+  stale=true
+  syncFailed=true
+  updateSyncStamp()
+  updateDuration()
+  buttons()
+  note((e.message||'切换节点失败')+'，状态待确认，请刷新核实',true,'stale-error')
+ }finally{if(myEpoch===epoch){busy=false;buttons();if(model&&!model.needsAuth)scheduleSync()}}
+}
+async function saveDeviceName(){
+ if(busy||stale||!device)return
+ const name=el('devNameInput').value.trim()
+ if(!name){note('请输入设备名称',true);el('devNameInput').focus();return}
+ invalidatePolls()
+ const myEpoch=epoch
+ busy=true
+ buttons()
+ note('正在保存设备名称…')
+ try{
+  const next=await saveAccount({action:'rename-device',device:device.id,name})
+  if(myEpoch!==epoch)return
+  el('editDevBox').hidden=true
+  applyState(next,{preserveUi:true})
+  note('已更新设备名称')
+ }catch(e){
+  if(myEpoch!==epoch)return
+  stale=true
+  syncFailed=true
+  updateSyncStamp()
+  updateDuration()
+  buttons()
+  note((e.message||'修改设备名称失败')+'，状态待确认，请刷新核实',true,'stale-error')
+ }finally{if(myEpoch===epoch){busy=false;buttons();if(model&&!model.needsAuth)scheduleSync()}}
+}
+async function saveDeviceType(){
+ if(busy||stale||!device)return
+ const platform=el('devTypeSelect').value
+ const targetId=device.id
+ invalidatePolls()
+ const myEpoch=epoch
+ busy=true
+ buttons()
+ note('正在更新设备平台与游戏库…')
+ try{
+  const next=await saveAccount({action:'set-device-type',device:targetId,platform})
+  if(myEpoch!==epoch)return
+  choices.delete(targetId)
+  letterFilter=''
+  el('editDevBox').hidden=true
+  applyState(next,{preserveUi:false})
+  note(platform==='auto'?'已恢复自动识别设备类型':'已切换设备游戏库平台为 '+(PLATFORM_LABELS[platform]||platform))
+ }catch(e){
+  if(myEpoch!==epoch)return
+  stale=true
+  syncFailed=true
+  updateSyncStamp()
+  updateDuration()
+  buttons()
+  note((e.message||'更新设备类型失败')+'，状态待确认，请刷新核实',true,'stale-error')
+ }finally{if(myEpoch===epoch){busy=false;buttons();if(model&&!model.needsAuth)scheduleSync()}}
+}
+el('editDevBtn').onclick=()=>{
+ if(!device)return
+ const opening=el('editDevBox').hidden
+ el('editDevBox').hidden=!opening
+ if(opening){
+  el('devNameInput').value=device.name||''
+  const isOver=Boolean(device.platform&&device.detectedPlatform&&device.platform!==device.detectedPlatform)
+  el('devTypeSelect').value=isOver?device.platform:'auto'
+  cancelPoll()
+  el('devNameInput').focus()
+ }else{scheduleSync()}
+}
+el('closeEditDevBtn').onclick=()=>{el('editDevBox').hidden=true;scheduleSync()}
+el('saveDevNameBtn').onclick=saveDeviceName
+el('devNameInput').onkeydown=e=>{if(e.key==='Enter')saveDeviceName()}
+el('saveDevTypeBtn').onclick=saveDeviceType
+el('nodesBtn').onclick=()=>{
+ if(!device||!device.active)return
+ const opening=el('nodeBox').hidden
+ el('nodeBox').hidden=!opening
+ if(opening){
+  el('nodeSearch').value=''
+  cancelPoll()
+  loadNodes(false)
+ }else{scheduleSync()}
+}
+el('closeNodesBtn').onclick=()=>{el('nodeBox').hidden=true;scheduleSync()}
+el('refreshNodesBtn').onclick=()=>loadNodes(true)
+el('autoNodeBtn').onclick=()=>chooseAccNode(null,true)
+el('nodeSearch').oninput=renderNodeList
 el('acctBtn').onclick=()=>{
  el('authBox').hidden=!el('authBox').hidden
  if(!el('authBox').hidden)cancelPoll()

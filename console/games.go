@@ -19,6 +19,8 @@ type gameRoute struct {
 }
 
 type gameAccDetail struct {
+	NodeID         string  `json:"nodeId,omitempty"`
+	LineID         string  `json:"lineId,omitempty"`
 	NodeName       string  `json:"nodeName,omitempty"`
 	LineName       string  `json:"lineName,omitempty"`
 	ScoreName      string  `json:"scoreName,omitempty"`
@@ -30,6 +32,15 @@ type gameAccDetail struct {
 	AccToGame      int     `json:"accToGame,omitempty"`
 }
 
+type gameAccNode struct {
+	ID       string  `json:"id"`
+	LineID   string  `json:"lineId,omitempty"`
+	Name     string  `json:"name"`
+	LineName string  `json:"lineName,omitempty"`
+	Latency  int     `json:"latency,omitempty"`
+	Loss     float64 `json:"loss,omitempty"`
+}
+
 type gameInfo struct {
 	Icon   string `json:"icon,omitempty"`
 	Letter string `json:"letter,omitempty"`
@@ -38,22 +49,24 @@ type gameInfo struct {
 }
 
 type gameDevice struct {
-	ID            string              `json:"id"`
-	Name          string              `json:"name"`
-	IP            string              `json:"ip"`
-	Online        bool                `json:"online"`
-	OnlineUnknown bool                `json:"onlineUnknown,omitempty"`
-	Active        string              `json:"active"` // empty only when idle
-	ActiveRoute   *gameRoute          `json:"activeRoute,omitempty"`
-	AccDetail     *gameAccDetail      `json:"accDetail,omitempty"`
-	AccDuration   int64               `json:"accDuration"`
-	HasDuration   bool                `json:"hasDuration,omitempty"`
-	AutoAcc       bool                `json:"autoAcc,omitempty"`
-	Favorite      bool                `json:"favorite,omitempty"`
-	RoutesError   bool                `json:"routesError,omitempty"`
-	Revision      string              `json:"revision"`
-	Routes        []gameRoute         `json:"routes"`
-	GameMeta      map[string]gameInfo `json:"gameMeta,omitempty"`
+	ID               string              `json:"id"`
+	Name             string              `json:"name"`
+	IP               string              `json:"ip"`
+	Platform         string              `json:"platform,omitempty"`
+	DetectedPlatform string              `json:"detectedPlatform,omitempty"`
+	Online           bool                `json:"online"`
+	OnlineUnknown    bool                `json:"onlineUnknown,omitempty"`
+	Active           string              `json:"active"` // empty only when idle
+	ActiveRoute      *gameRoute          `json:"activeRoute,omitempty"`
+	AccDetail        *gameAccDetail      `json:"accDetail,omitempty"`
+	AccDuration      int64               `json:"accDuration"`
+	HasDuration      bool                `json:"hasDuration,omitempty"`
+	AutoAcc          bool                `json:"autoAcc,omitempty"`
+	Favorite         bool                `json:"favorite,omitempty"`
+	RoutesError      bool                `json:"routesError,omitempty"`
+	Revision         string              `json:"revision"`
+	Routes           []gameRoute         `json:"routes"`
+	GameMeta         map[string]gameInfo `json:"gameMeta,omitempty"`
 }
 
 type gameRouter struct {
@@ -105,6 +118,12 @@ type gameAccountInput struct {
 	Device      string `json:"device,omitempty"`
 	Enabled     bool   `json:"enabled,omitempty"`
 	Clear       bool   `json:"clear,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Platform    string `json:"platform,omitempty"`
+	NodeID      string `json:"nodeId,omitempty"`
+	LineID      string `json:"lineId,omitempty"`
+	AutoNode    bool   `json:"autoNode,omitempty"`
+	Refresh     bool   `json:"refresh,omitempty"`
 }
 
 type gameAccountStore interface {
@@ -115,6 +134,10 @@ type gameAccountStore interface {
 	SetAutoAcc(ctx context.Context, deviceID string, enabled bool) error
 	SetFavorite(ctx context.Context, deviceID string, enabled bool) error
 	RefreshLatency(ctx context.Context, deviceID string) error
+	ListNodes(ctx context.Context, deviceID string, refresh bool) ([]gameAccNode, error)
+	SwitchNode(ctx context.Context, deviceID, nodeID, lineID string, autoNode bool) error
+	RenameDevice(ctx context.Context, deviceID, name string) error
+	SetDevicePlatform(ctx context.Context, deviceID, platform string) error
 }
 
 // A controller must operate on exactly one device, honor Revision and never
@@ -277,6 +300,57 @@ func (a *auth) games(ctx context.Context, w http.ResponseWriter, r *http.Request
 			state, err := a.controller.State(ctx)
 			if err != nil {
 				http.Error(w, "已触发测速，但无法读取最新延迟状态", 502)
+				return
+			}
+			sendJSON(w, state)
+			return
+		case "list-nodes":
+			nodes, err := store.ListNodes(ctx, in.Device, in.Refresh)
+			if err != nil {
+				http.Error(w, err.Error(), 502)
+				return
+			}
+			sendJSON(w, map[string]any{"nodes": nodes})
+			return
+		case "switch-node":
+			if err := store.SwitchNode(ctx, in.Device, in.NodeID, in.LineID, in.AutoNode); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			state, err := a.controller.State(ctx)
+			confirmed := false
+			for _, d := range state.Devices {
+				if d.ID == in.Device && d.Active != "" {
+					confirmed = true
+					break
+				}
+			}
+			if err != nil || !confirmed {
+				http.Error(w, "已提交节点切换，但尚未确认加速恢复，请刷新核实", 502)
+				return
+			}
+			sendJSON(w, state)
+			return
+		case "rename-device":
+			if err := store.RenameDevice(ctx, in.Device, in.Name); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			state, err := a.controller.State(ctx)
+			if err != nil {
+				http.Error(w, "已提交名称修改，但无法读取最新设备状态", 502)
+				return
+			}
+			sendJSON(w, state)
+			return
+		case "set-device-type":
+			if err := store.SetDevicePlatform(ctx, in.Device, in.Platform); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			state, err := a.controller.State(ctx)
+			if err != nil {
+				http.Error(w, "已保存设备类型设置，但无法读取最新设备状态", 502)
 				return
 			}
 			sendJSON(w, state)
