@@ -7,22 +7,39 @@ adapter = """
 el('preview').hidden=false
 el('back').remove()
 document.title='离线预览 · 游戏加速'
-function mockDevice(id,name,suffix,titles,active='',online=true){
+function mockDevice(id,name,suffix,titles,active='',online=true,extra={}){
  const routes=[]
  for(const [i,game] of titles.entries()){
   for(const [j,[region,server]] of [['日本','自动选择'],['日本','东京'],['日本','大阪'],['中国香港','自动选择'],['美国','西部']].entries()){
    routes.push({id:id+'-'+i+'-'+j,game,region,server})
   }
  }
- return {id,name,ip:'192.0.2.'+suffix,online,active,revision:'1',routes}
+ return {id,name,ip:'192.0.2.'+suffix,online,active,revision:'1',routes,...extra}
 }
-const demo={limit:2,membership:{nickname:'UU玩家',vip:'yes',active:true,expireTime:1817263343000,remainSeconds:19775441,maxDevices:2},devices:[
- mockDevice('sw','Switch',10,['斯普拉遁 涂击队','马力欧卡丁车 8 豪华版','集合啦！动物森友会','任天堂明星大乱斗'],'sw-0-0'),
- mockDevice('ps','PlayStation 5',11,['怪物猎人 荒野','街头霸王 6','艾尔登法环']),
- mockDevice('xb','Xbox Series X',12,['极限竞速 地平线 5','光环 无限']),
- mockDevice('deck','Steam Deck',13,['星露谷物语'], '',false)
-]}
-saveAccount=async payload=>payload?.action==='send-code'?{status:'ok'}:JSON.parse(JSON.stringify(demo))
+const demo={limit:2,routerSn:'openwrt-main',refreshInterval:30,
+ routers:[{sn:'openwrt-main',name:'OpenWrt 主路由',type:'openwrt',version:'v14.14.4',active:true,current:true},{sn:'openwrt-study',name:'书房旁路由',type:'openwrt',version:'v14.14.4',active:true,current:false}],
+ membership:{nickname:'UU玩家',vip:'yes',active:true,expireTime:1817263343000,remainSeconds:19775441,maxDevices:2,maxAutoAcc:2},
+ devices:[
+  mockDevice('sw','Switch',10,['斯普拉遁 涂击队','马力欧卡丁车 8 豪华版','集合啦！动物森友会','任天堂明星大乱斗'],'sw-0-0',true,{accDuration:4325,hasDuration:true,autoAcc:true,favorite:true}),
+  mockDevice('ps','PlayStation 5',11,['怪物猎人 荒野','街头霸王 6','艾尔登法环']),
+  mockDevice('xb','Xbox Series X',12,['极限竞速 地平线 5','光环 无限']),
+  mockDevice('deck','Steam Deck',13,['星露谷物语'], '',false)
+ ]}
+saveAccount=async payload=>{
+ if(payload?.action==='send-code')return {status:'ok'}
+ if(payload?.action==='favorite'){
+  const d=demo.devices.find(x=>x.id===payload.device)
+  if(d)d.favorite=Boolean(payload.enabled)
+  demo.devices.sort((a,b)=>Number(Boolean(b.favorite))-Number(Boolean(a.favorite)))
+ }else if(payload?.action==='auto-acc'){
+  const d=demo.devices.find(x=>x.id===payload.device)
+  if(d)d.autoAcc=Boolean(payload.enabled)
+ }else if(payload?.action==='switch-router'){
+  demo.routerSn=payload.routerSn
+  for(const r of demo.routers)r.current=r.sn===demo.routerSn
+ }
+ return JSON.parse(JSON.stringify(demo))
+}
 exchange=async command=>{
  if(command){
   const d=demo.devices.find(d=>d.id===command.device)
@@ -30,6 +47,7 @@ exchange=async command=>{
   if(command.action==='start'&&demo.devices.filter(x=>x.active).length>=demo.limit)throw Error('已达加速上限')
   if(command.action!=='stop'&&(!d.online||!d.routes.some(r=>r.id===command.route)))throw Error('设备或区服不可用')
   d.active=command.route
+  d.accDuration=command.action==='stop'?0:1
   d.revision=String(Number(d.revision)+1)
  }
  return JSON.parse(JSON.stringify(demo))

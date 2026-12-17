@@ -53,8 +53,8 @@ jobs:
           OVMF: /usr/share/OVMF/OVMF_CODE_4M.fd
           OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
         run: |
-          sudo setfacl -m "u:$USER:rw" /dev/kvm
-          python3 scripts/smoke.py dist/*/*.img.gz
+          sudo usermod -aG kvm "$USER"
+          sg kvm -c 'python3 scripts/smoke.py dist/*/*.img.gz'
       - if: steps.update.outputs.changed != 'false'
         run: |
           mkdir -p dist/pins

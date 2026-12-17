@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -356,5 +357,298 @@ func TestUUCryptoAndSMSLoginFlow(t *testing.T) {
 	}
 	if got.NeedsAuth || got.Membership == nil || got.Membership.Nickname != "sms-user" {
 		t.Fatalf("unexpected state after sms login: %+v", got)
+	}
+}
+
+func TestUUEdgeCasesAndFeatures(t *testing.T) {
+	var mu sync.Mutex
+	autoAcc := false
+	gamelistFails := true
+	activeSessSN := ""
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/routers/":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"routers": []map[string]any{
+					{"sn": "aa:bb:cc:dd:ee:ff.1", "name": "OpenWrt", "friendly_name": "客厅旁路由", "type": "openwrt", "version": "v14.14.4", "active": true},
+					{"sn": "11:22:33:44:55:66.2", "name": "Asus", "friendly_name": "书房路由器", "type": "asus", "version": "v14.14.4", "active": true},
+				},
+			})
+		case "/api/sess":
+			var req map[string]string
+			json.NewDecoder(r.Body).Decode(&req)
+			activeSessSN = req["sn"]
+			if req["sn"] == "11:22:33:44:55:66.2" && req["type"] != "asus" {
+				t.Errorf("expected router type asus, got %q", req["type"])
+			}
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "sess": "sess-" + req["sn"]})
+		case "/api/login-uu-sess":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/userinfo":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok", "vip": "vip", "remain_seconds": 86400, "max_devices": 2, "max_devices_auto_acc": 2.0, "nickname": "u1",
+			})
+		case "/api/status":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status":                   "ok",
+				"devices_refresh_interval": 3,
+				"device_settings": map[string]any{
+					"switch-aa:00:00:00:00:01": map[string]any{"auto_acc": autoAcc},
+				},
+			})
+		case "/api/devicesetting/all-devices":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "all_devices": []any{}})
+		case "/api/devicesetting/auto-acc":
+			var req struct {
+				AutoAcc bool `json:"auto_acc"`
+			}
+			json.NewDecoder(r.Body).Decode(&req)
+			autoAcc = req.AutoAcc
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/devices/":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"online": true,
+				"devices": []map[string]any{
+					{
+						"acc_status": "acced",
+						"acc_period": 1234.5,
+						"name":       "Switch",
+						"deviceinfo": map[string]any{
+							"acc_duration": 1200, "acced": true, "ip": "192.168.1.10", "mac": "aa:00:00:00:00:01", "type": "switch",
+						},
+					},
+					{
+						"acc_status": "not_acc",
+						"name":       "PS5",
+						"deviceinfo": map[string]any{
+							"acced": false, "ip": "192.168.1.11", "mac": "aa:00:00:00:00:02", "type": "ps5",
+						},
+					},
+				},
+				"game_mode_setting": map[string]any{
+					"device_setting": map[string]any{
+						"switch-aa:00:00:00:00:01": map[string]any{
+							"acc_mode": "game", "game_id": "g1", "game_name": "Splatoon", "zone_id": "z1", "zone_name": "日本", "server_id": "s1", "server_name": "东京",
+						},
+					},
+				},
+			})
+		case "/api/gamelist":
+			if gamelistFails {
+				http.Error(w, "upstream error", 502)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u := newUUController()
+	u.baseURL = srv.URL
+	u.configPath = filepath.Join(t.TempDir(), "uu-account.json")
+	u.lanMAC = func() string { return "aa:bb:cc:dd:ee:ff" }
+	u.lanOnline = func(_ context.Context, _ []uuDeviceInfo) (map[string]bool, bool) {
+		return map[string]bool{
+			"switch-aa:00:00:00:00:01": true,
+			"ps5-aa:00:00:00:00:02":    false,
+		}, true
+	}
+	a := auth{controller: u}
+
+	// 1. Unconfigured /game-control must serialize devices as [] (not null)
+	rec := httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodGet, "/game-control", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"devices":[]`) || !strings.Contains(rec.Body.String(), `"needsAuth":true`) {
+		t.Fatalf("expected non-null empty devices array when unconfigured, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Configure and verify gamelist failure still returns [] routes, ActiveRoute, AccDuration, and distinct per-device Online
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"sessId":"1234567890abcdef"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("configure failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"routes":null`) {
+		t.Fatalf("routes must never serialize as null: %s", rec.Body.String())
+	}
+	var got gameState
+	json.Unmarshal(rec.Body.Bytes(), &got)
+	if len(got.Devices) != 2 || !got.Devices[0].Online || got.Devices[1].Online {
+		t.Fatalf("expected distinct per-device online state (true, false), got %+v", got.Devices)
+	}
+	if !got.Devices[0].RoutesError || got.Devices[0].ActiveRoute == nil || got.Devices[0].ActiveRoute.Game != "Splatoon" || got.Devices[0].AccDuration != 1200 {
+		t.Fatalf("expected RoutesError + ActiveRoute + AccDuration=1200, got %+v", got.Devices[0])
+	}
+	if len(got.Routers) != 2 || got.RefreshInterval != 5 {
+		t.Fatalf("expected 2 routers and clamped refreshInterval=5, got routers=%+v interval=%d", got.Routers, got.RefreshInterval)
+	}
+
+	// 3. Toggle auto-acc
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"auto-acc","device":"switch-aa:00:00:00:00:01","enabled":true}`)))
+	if rec.Code != 200 {
+		t.Fatalf("auto-acc failed: %d %s", rec.Code, rec.Body.String())
+	}
+	json.Unmarshal(rec.Body.Bytes(), &got)
+	if !got.Devices[0].AutoAcc {
+		t.Fatalf("expected AutoAcc=true, got %+v", got.Devices[0])
+	}
+
+	// 4. Mark PS5 as local pin -> should sort to index 0, and stay router-scoped
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"favorite","device":"ps5-aa:00:00:00:00:02","enabled":true}`)))
+	if rec.Code != 200 {
+		t.Fatalf("favorite failed: %d %s", rec.Code, rec.Body.String())
+	}
+	got = gameState{}
+	json.Unmarshal(rec.Body.Bytes(), &got)
+	if got.Devices[0].ID != "ps5-aa:00:00:00:00:02" || !got.Devices[0].Favorite {
+		t.Fatalf("expected PS5 pinned first as local pin, got %+v", got.Devices)
+	}
+
+	// 4b. Unpin PS5 -> local pin clears cleanly without resurrecting any cloud group
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"favorite","device":"ps5-aa:00:00:00:00:02","enabled":false}`)))
+	if rec.Code != 200 {
+		t.Fatalf("unpin failed: %d %s", rec.Code, rec.Body.String())
+	}
+	got = gameState{}
+	json.Unmarshal(rec.Body.Bytes(), &got)
+	for _, d := range got.Devices {
+		if d.Favorite {
+			t.Fatalf("expected no pinned devices after unpinning last pin, got %+v", got.Devices)
+		}
+	}
+
+	// 5. Switch router to second router
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"switch-router","routerSn":"11:22:33:44:55:66.2"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("switch-router failed: %d %s", rec.Code, rec.Body.String())
+	}
+	got = gameState{}
+	json.Unmarshal(rec.Body.Bytes(), &got)
+	if got.RouterSN != "11:22:33:44:55:66.2" || activeSessSN != "11:22:33:44:55:66.2" {
+		t.Fatalf("expected switched router, got %q / %q", got.RouterSN, activeSessSN)
+	}
+	// Remote router without local ARP probe must mark OnlineUnknown=true
+	if len(got.Devices) == 0 || !got.Devices[0].OnlineUnknown {
+		t.Fatalf("expected OnlineUnknown=true on remote router, got %+v", got.Devices)
+	}
+}
+
+func TestNeighTableMatching(t *testing.T) {
+	raw := strings.Join([]string{
+		"192.168.0.10 lladdr aa:bb:cc:dd:ee:01 REACHABLE",
+		"192.168.0.11 lladdr aa:bb:cc:dd:ee:99 REACHABLE", // same IP taken over by a different MAC
+		"192.168.0.12 lladdr aa:bb:cc:dd:ee:03 STALE",
+		"192.168.0.13 FAILED",
+		"192.168.0.14 lladdr aa:bb:cc:dd:ee:05 DELAY",
+	}, "\n")
+	nt := parseNeighOutput(raw)
+
+	cases := []struct {
+		name string
+		info uuDeviceInfo
+		want bool
+	}{
+		{"reachable exact mac", uuDeviceInfo{IP: "192.168.0.10", MAC: "AA:BB:CC:DD:EE:01"}, true},
+		{"same ip different mac must be offline", uuDeviceInfo{IP: "192.168.0.11", MAC: "aa:bb:cc:dd:ee:02", Acced: true}, false},
+		{"stale with old acced flag must be offline", uuDeviceInfo{IP: "192.168.0.12", MAC: "aa:bb:cc:dd:ee:03", Acced: true}, false},
+		{"failed neighbor must be offline", uuDeviceInfo{IP: "192.168.0.13", MAC: "aa:bb:cc:dd:ee:04", Acced: true}, false},
+		{"delay state is online", uuDeviceInfo{IP: "192.168.0.14", MAC: "aa:bb:cc:dd:ee:05"}, true},
+		{"absent device is offline", uuDeviceInfo{IP: "192.168.0.99", MAC: "aa:bb:cc:dd:ee:ff", Acced: true}, false},
+	}
+	for _, tc := range cases {
+		if got := matchNeighOnline(tc.info, nt); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	// Order-independence when the same MAC has multiple IP entries (one REACHABLE, one STALE).
+	multi1 := parseNeighOutput("192.168.0.10 lladdr aa:bb:cc:dd:ee:01 REACHABLE\n192.168.0.20 lladdr aa:bb:cc:dd:ee:01 STALE\n")
+	multi2 := parseNeighOutput("192.168.0.20 lladdr aa:bb:cc:dd:ee:01 STALE\n192.168.0.10 lladdr aa:bb:cc:dd:ee:01 REACHABLE\n")
+	dev := uuDeviceInfo{IP: "192.168.0.10", MAC: "aa:bb:cc:dd:ee:01"}
+	if !matchNeighOnline(dev, multi1) || !matchNeighOnline(dev, multi2) {
+		t.Fatalf("same-MAC multi-IP must be order-independent: order1=%v order2=%v", matchNeighOnline(dev, multi1), matchNeighOnline(dev, multi2))
+	}
+}
+
+func TestUUDurationMissingVsExplicitZero(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/routers/":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status":  "ok",
+				"routers": []map[string]any{{"sn": "aa:bb:cc:dd:ee:ff.1", "type": "openwrt", "active": true}},
+			})
+		case "/api/sess":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "sess": "s1"})
+		case "/api/login-uu-sess":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/userinfo":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "vip": "vip", "remain_seconds": 86400, "max_devices": 2})
+		case "/api/status", "/api/devicesetting/all-devices":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/devices/":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"online": true,
+				"devices": []map[string]any{
+					{
+						"acc_status": "acced",
+						"name":       "SwitchZero",
+						"deviceinfo": map[string]any{"acc_duration": 0, "acced": true, "ip": "192.168.1.10", "mac": "aa:00:00:00:00:01", "type": "switch"},
+					},
+					{
+						"acc_status": "acced",
+						"name":       "SwitchMissing",
+						"deviceinfo": map[string]any{"acced": true, "ip": "192.168.1.11", "mac": "aa:00:00:00:00:02", "type": "switch"},
+					},
+				},
+			})
+		case "/api/gamelist":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u := newUUController()
+	u.baseURL = srv.URL
+	u.configPath = filepath.Join(t.TempDir(), "uu-account.json")
+	u.lanMAC = func() string { return "aa:bb:cc:dd:ee:ff" }
+	u.lanOnline = func(_ context.Context, _ []uuDeviceInfo) (map[string]bool, bool) {
+		return map[string]bool{"switch-aa:00:00:00:00:01": true, "switch-aa:00:00:00:00:02": true}, true
+	}
+	if err := u.Configure(t.Context(), gameAccountInput{SessID: "1234567890abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := u.State(t.Context())
+	if err != nil || len(st.Devices) != 2 {
+		t.Fatalf("unexpected state: %+v err=%v", st, err)
+	}
+	if !st.Devices[0].HasDuration || st.Devices[0].AccDuration != 0 {
+		t.Fatalf("expected explicit 0 duration (HasDuration=true, AccDuration=0), got %+v", st.Devices[0])
+	}
+	if st.Devices[1].HasDuration || st.Devices[1].AccDuration != 0 {
+		t.Fatalf("expected missing duration (HasDuration=false), got %+v", st.Devices[1])
+	}
+	// Verify actual wire JSON preserves accDuration=0 alongside hasDuration=true
+	rawZero, _ := json.Marshal(st.Devices[0])
+	if !strings.Contains(string(rawZero), `"accDuration":0`) || !strings.Contains(string(rawZero), `"hasDuration":true`) {
+		t.Fatalf("wire JSON for explicit 0s missing expected fields: %s", rawZero)
+	}
+	rawMissing, _ := json.Marshal(st.Devices[1])
+	if strings.Contains(string(rawMissing), `"hasDuration":true`) {
+		t.Fatalf("wire JSON for missing duration must not set hasDuration:true: %s", rawMissing)
 	}
 }

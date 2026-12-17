@@ -13,9 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -32,9 +34,20 @@ const (
 )
 
 type uuAccountConfig struct {
-	UUSessID string `json:"uu_sess_id"`
-	DeviceID string `json:"device_id,omitempty"`
-	RouterSN string `json:"router_sn,omitempty"`
+	UUSessID string              `json:"uu_sess_id"`
+	DeviceID string              `json:"device_id,omitempty"`
+	RouterSN string              `json:"router_sn,omitempty"`
+	Pinned   map[string][]string `json:"pinned,omitempty"`
+}
+
+type uuRouterInfo struct {
+	SN           string `json:"sn"`
+	Name         string `json:"name"`
+	FriendlyName string `json:"friendly_name"`
+	Model        string `json:"model"`
+	Type         string `json:"type"`
+	Version      string `json:"version"`
+	Active       bool   `json:"active"`
 }
 
 type uuCatalogCache struct {
@@ -49,11 +62,14 @@ type uuController struct {
 	configPath string
 	client     *http.Client
 	lanMAC     func() string
+	lanOnline  func(ctx context.Context, infos []uuDeviceInfo) (map[string]bool, bool)
 
 	mu              sync.Mutex
 	loaded          bool
 	cfg             uuAccountConfig
 	routerSN        string
+	routerType      string
+	routers         []uuRouterInfo
 	sess            string
 	catalog         map[string]uuCatalogCache
 	pendingDeviceID string
@@ -71,7 +87,8 @@ func newUUController() *uuController {
 			_, mac := address("br-lan")
 			return mac
 		},
-		catalog: make(map[string]uuCatalogCache),
+		lanOnline: probeLANOnline,
+		catalog:   make(map[string]uuCatalogCache),
 	}
 }
 
@@ -121,9 +138,169 @@ func (u *uuController) saveConfigLocked(cfg uuAccountConfig, clearCfg bool) erro
 	u.cfg = cfg
 	u.loaded = true
 	u.routerSN = ""
+	u.routerType = ""
+	u.routers = nil
 	u.sess = ""
 	clear(u.catalog)
 	return nil
+}
+
+type neighEntry struct {
+	ip    string
+	state string
+}
+
+type neighTable struct {
+	byMAC   map[string][]neighEntry
+	byIP    map[string]string
+	ipToMAC map[string]string
+}
+
+func parseNeighOutput(out string) neighTable {
+	t := neighTable{
+		byMAC:   make(map[string][]neighEntry),
+		byIP:    make(map[string]string),
+		ipToMAC: make(map[string]string),
+	}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		ip := f[0]
+		state := strings.ToUpper(f[len(f)-1])
+		if prev, ok := t.byIP[ip]; !ok || (!isNeighFresh(prev) && isNeighFresh(state)) {
+			t.byIP[ip] = state
+		}
+		for i := 1; i+1 < len(f); i++ {
+			if f[i] == "lladdr" {
+				mac := strings.ToLower(f[i+1])
+				t.byMAC[mac] = append(t.byMAC[mac], neighEntry{ip: ip, state: state})
+				if prevMAC, ok := t.ipToMAC[ip]; !ok || (isNeighFresh(state) && prevMAC != mac) {
+					t.ipToMAC[ip] = mac
+				}
+				break
+			}
+		}
+	}
+	return t
+}
+
+func isNeighFresh(state string) bool {
+	switch state {
+	case "REACHABLE", "DELAY", "PROBE", "PERMANENT":
+		return true
+	}
+	return false
+}
+
+// matchNeighOnline matches a device against a parsed br-lan neighbor table.
+// Order-independent across multiple IPs for the same MAC; never matches an IP owned by a different MAC.
+func matchNeighOnline(info uuDeviceInfo, nt neighTable) bool {
+	mac := strings.ToLower(strings.TrimSpace(info.MAC))
+	ip := strings.TrimSpace(info.IP)
+	if mac != "" {
+		if entries := nt.byMAC[mac]; len(entries) > 0 {
+			if ip != "" {
+				hasExact := false
+				for _, e := range entries {
+					if e.ip == ip {
+						hasExact = true
+						if isNeighFresh(e.state) {
+							return true
+						}
+					}
+				}
+				if hasExact {
+					// If the exact (ip, mac) entry exists and is not fresh, still check
+					// whether any other entry for this exact MAC is currently fresh.
+				}
+			}
+			for _, e := range entries {
+				if isNeighFresh(e.state) {
+					return true
+				}
+			}
+			return false
+		}
+		// Only fall back to IP if the neighbor table has no conflicting MAC for that IP.
+		if ip != "" {
+			if ownerMAC := nt.ipToMAC[ip]; ownerMAC == "" || ownerMAC == mac {
+				if st, found := nt.byIP[ip]; found {
+					return isNeighFresh(st)
+				}
+			}
+		}
+		return false
+	}
+	if ip != "" {
+		if st, found := nt.byIP[ip]; found {
+			return isNeighFresh(st)
+		}
+	}
+	return false
+}
+
+// probeLANOnline determines per-device online state on the local br-lan bridge
+// using `ip -4 neigh show dev br-lan` plus a brief UDP trigger so live hosts
+// that drop ICMP still answer kernel ARP resolution.
+func probeLANOnline(ctx context.Context, infos []uuDeviceInfo) (map[string]bool, bool) {
+	if len(infos) == 0 {
+		return map[string]bool{}, true
+	}
+	readNeigh := func() (neighTable, bool) {
+		out, err := exec.CommandContext(ctx, "ip", "-4", "neigh", "show", "dev", "br-lan").Output()
+		if err != nil {
+			return neighTable{}, false
+		}
+		return parseNeighOutput(string(out)), true
+	}
+
+	nt, ok := readNeigh()
+	if !ok {
+		return nil, false
+	}
+
+	result := make(map[string]bool, len(infos))
+	var needProbe []uuDeviceInfo
+	for _, info := range infos {
+		key := uuDeviceKey(info)
+		if matchNeighOnline(info, nt) {
+			result[key] = true
+			continue
+		}
+		if strings.TrimSpace(info.IP) == "" {
+			result[key] = false
+			continue
+		}
+		needProbe = append(needProbe, info)
+	}
+
+	if len(needProbe) > 0 {
+		// Trigger kernel ARP Who-Has on br-lan via a 1-byte UDP datagram to port 9 (discard).
+		for _, info := range needProbe {
+			ip := net.ParseIP(strings.TrimSpace(info.IP))
+			if ip == nil || ip.To4() == nil {
+				continue
+			}
+			if conn, err := net.DialTimeout("udp4", net.JoinHostPort(ip.String(), "9"), 80*time.Millisecond); err == nil {
+				_, _ = conn.Write([]byte{0})
+				_ = conn.Close()
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(250 * time.Millisecond):
+		}
+		if nt2, ok2 := readNeigh(); ok2 {
+			nt = nt2
+		}
+		for _, info := range needProbe {
+			key := uuDeviceKey(info)
+			result[key] = matchNeighOnline(info, nt)
+		}
+	}
+	return result, true
 }
 
 func uuRandomDeviceID() string {
@@ -452,6 +629,7 @@ func (u *uuController) LoginWithSMS(ctx context.Context, countryCode, mobile, co
 		UUSessID: sessID,
 		DeviceID: devID,
 		RouterSN: sn,
+		Pinned:   u.cfg.Pinned,
 	}, false); err != nil {
 		return err
 	}
@@ -461,6 +639,151 @@ func (u *uuController) LoginWithSMS(ctx context.Context, countryCode, mobile, co
 	u.pendingTimes = 0
 
 	return u.ensureSessionLocked(ctx)
+}
+
+// SwitchRouter switches the active UU router SN, persists the choice, and re-establishes sess.
+func (u *uuController) SwitchRouter(ctx context.Context, routerSN string) error {
+	sn := strings.TrimSpace(routerSN)
+	if sn == "" || strings.ContainsAny(sn, "\r\n\x00 ") {
+		return errors.New("路由器 SN 无效")
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if err := u.loadConfigLocked(); err != nil {
+		return err
+	}
+	if u.cfg.UUSessID == "" {
+		return errors.New("尚未登录网易 UU 账号")
+	}
+	prevCfg := u.cfg
+	prevSN, prevType, prevRouters, prevSess, prevCat := u.routerSN, u.routerType, u.routers, u.sess, u.catalog
+	cfg := u.cfg
+	cfg.RouterSN = sn
+	u.cfg = cfg
+	u.routerSN = ""
+	u.routerType = ""
+	u.sess = ""
+	u.catalog = make(map[string]uuCatalogCache)
+	if err := u.ensureSessionLocked(ctx); err != nil {
+		u.cfg = prevCfg
+		u.routerSN, u.routerType, u.routers, u.sess, u.catalog = prevSN, prevType, prevRouters, prevSess, prevCat
+		return err
+	}
+	newSN, newType, newRouters, newSess, newCat := u.routerSN, u.routerType, u.routers, u.sess, u.catalog
+	if err := u.saveConfigLocked(cfg, false); err != nil {
+		u.cfg = prevCfg
+		u.routerSN, u.routerType, u.routers, u.sess, u.catalog = prevSN, prevType, prevRouters, prevSess, prevCat
+		return err
+	}
+	u.routerSN, u.routerType, u.routers, u.sess, u.catalog = newSN, newType, newRouters, newSess, newCat
+	return nil
+}
+
+// SetAutoAcc toggles auto-acceleration for a device via /api/devicesetting/auto-acc.
+func (u *uuController) SetAutoAcc(ctx context.Context, deviceID string, enabled bool) error {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return errors.New("目标设备无效")
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if err := u.loadConfigLocked(); err != nil {
+		return err
+	}
+	if err := u.ensureSessionLocked(ctx); err != nil {
+		return err
+	}
+	var devs uuDevicesResp
+	if err := u.doJSON(ctx, http.MethodGet, "/api/devices/", nil, u.cfg.UUSessID, u.sess, &devs); err != nil {
+		return err
+	}
+	var target *uuDeviceInfo
+	for _, d := range devs.Devices {
+		if uuDeviceKey(d.DeviceInfo) == deviceID {
+			info := d.DeviceInfo
+			target = &info
+			break
+		}
+	}
+	if target == nil {
+		return errors.New("未找到目标主机")
+	}
+	var res struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}
+	if err := u.doJSON(ctx, http.MethodPost, "/api/devicesetting/auto-acc", map[string]any{
+		"deviceinfo": target,
+		"auto_acc":   enabled,
+	}, u.cfg.UUSessID, u.sess, &res); err != nil {
+		return errors.New("更新自动加速设置失败")
+	}
+	if res.Status != "" && res.Status != "ok" {
+		if res.Message != "" {
+			return errors.New(res.Message)
+		}
+		return errors.New("更新自动加速设置失败")
+	}
+	return nil
+}
+
+// SetFavorite pins or unpins a device locally (本地置顶) scoped to the active router.
+func (u *uuController) SetFavorite(ctx context.Context, deviceID string, enabled bool) error {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" || strings.ContainsAny(deviceID, "\r\n\x00") {
+		return errors.New("目标设备无效")
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if err := u.loadConfigLocked(); err != nil {
+		return err
+	}
+	if u.cfg.UUSessID == "" {
+		return errors.New("尚未登录网易 UU 账号")
+	}
+	if err := u.ensureSessionLocked(ctx); err != nil {
+		return err
+	}
+	scope := u.routerSN
+	if scope == "" {
+		scope = "_default"
+	}
+	nextPinned := make(map[string][]string, len(u.cfg.Pinned)+1)
+	for k, list := range u.cfg.Pinned {
+		cp := make([]string, len(list))
+		copy(cp, list)
+		nextPinned[k] = cp
+	}
+	cur := nextPinned[scope]
+	updated := make([]string, 0, len(cur)+1)
+	found := false
+	for _, f := range cur {
+		if f == deviceID {
+			found = true
+			if enabled {
+				updated = append(updated, f)
+			}
+			continue
+		}
+		updated = append(updated, f)
+	}
+	if enabled && !found {
+		updated = append(updated, deviceID)
+	}
+	if len(updated) == 0 {
+		delete(nextPinned, scope)
+	} else {
+		nextPinned[scope] = updated
+	}
+	cfg := u.cfg
+	cfg.Pinned = nextPinned
+	// Preserve active session/catalog when only updating local pin list.
+	prevSN, prevType, prevRouters, prevSess, prevCat := u.routerSN, u.routerType, u.routers, u.sess, u.catalog
+	if err := u.saveConfigLocked(cfg, false); err != nil {
+		return err
+	}
+	u.routerSN, u.routerType, u.routers, u.sess, u.catalog = prevSN, prevType, prevRouters, prevSess, prevCat
+	return nil
 }
 
 // Configure updates or clears the saved NetEase UU session credentials.
@@ -545,40 +868,59 @@ func (u *uuController) ensureSessionLocked(ctx context.Context) error {
 	if u.sess != "" && u.routerSN != "" {
 		return nil
 	}
-	sn := u.cfg.RouterSN
-	if sn == "" {
+
+	if len(u.routers) == 0 {
 		var res struct {
-			Status  string `json:"status"`
-			Routers []struct {
-				SN     string `json:"sn"`
-				Type   string `json:"type"`
-				Active bool   `json:"active"`
-			} `json:"routers"`
+			Status  string         `json:"status"`
+			Routers []uuRouterInfo `json:"routers"`
 		}
 		q := "/api/routers/?uu_sess_id=" + url.QueryEscape(u.cfg.UUSessID)
 		if err := u.doJSON(ctx, http.MethodGet, q, nil, u.cfg.UUSessID, "", &res); err != nil {
-			return err
+			if u.cfg.RouterSN == "" {
+				return err
+			}
+		} else if res.Status == "ok" && len(res.Routers) > 0 {
+			u.routers = res.Routers
 		}
-		if res.Status != "ok" || len(res.Routers) == 0 {
+	}
+
+	sn := u.cfg.RouterSN
+	routerType := "openwrt"
+	if sn != "" {
+		for _, r := range u.routers {
+			if r.SN == sn && r.Type != "" {
+				routerType = r.Type
+				break
+			}
+		}
+	} else {
+		if len(u.routers) == 0 {
 			return errors.New("未找到已绑定的路由器")
 		}
 		mac := strings.ToLower(strings.TrimSpace(u.lanMAC()))
-		for _, r := range res.Routers {
+		for _, r := range u.routers {
 			if mac != "" && strings.HasPrefix(strings.ToLower(r.SN), mac) {
 				sn = r.SN
+				if r.Type != "" {
+					routerType = r.Type
+				}
 				break
 			}
 		}
 		if sn == "" {
-			for _, r := range res.Routers {
+			for _, r := range u.routers {
 				if r.Type == "openwrt" && r.Active {
 					sn = r.SN
+					routerType = r.Type
 					break
 				}
 			}
 		}
 		if sn == "" {
-			sn = res.Routers[0].SN
+			sn = u.routers[0].SN
+			if u.routers[0].Type != "" {
+				routerType = u.routers[0].Type
+			}
 		}
 	}
 
@@ -586,7 +928,7 @@ func (u *uuController) ensureSessionLocked(ctx context.Context) error {
 		Status string `json:"status"`
 		Sess   string `json:"sess"`
 	}
-	if err := u.doJSON(ctx, http.MethodPost, "/api/sess", map[string]string{"type": "openwrt", "sn": sn}, u.cfg.UUSessID, "", &sessRes); err != nil {
+	if err := u.doJSON(ctx, http.MethodPost, "/api/sess", map[string]string{"type": routerType, "sn": sn}, u.cfg.UUSessID, "", &sessRes); err != nil {
 		return err
 	}
 	if sessRes.Status != "ok" || sessRes.Sess == "" {
@@ -604,36 +946,41 @@ func (u *uuController) ensureSessionLocked(ctx context.Context) error {
 	}
 
 	u.routerSN = sn
+	u.routerType = routerType
 	u.sess = sessRes.Sess
 	return nil
 }
 
 type uuUserInfoResp struct {
-	Status        string  `json:"status"`
-	VIP           string  `json:"vip"`
-	ExpireTime    float64 `json:"expire_time"`
-	RemainSeconds int64   `json:"remain_seconds"`
-	MaxDevices    int     `json:"max_devices"`
-	MaxRouters    int     `json:"max_routers"`
-	Nickname      string  `json:"nickname"`
-	Mobile        string  `json:"mobile"`
+	Status            string  `json:"status"`
+	VIP               string  `json:"vip"`
+	ExpireTime        float64 `json:"expire_time"`
+	RemainSeconds     int64   `json:"remain_seconds"`
+	MaxDevices        int     `json:"max_devices"`
+	MaxDevicesAutoAcc float64 `json:"max_devices_auto_acc"`
+	MaxRouters        int     `json:"max_routers"`
+	Nickname          string  `json:"nickname"`
+	Mobile            string  `json:"mobile"`
 }
 
 type uuDeviceInfo struct {
-	AccDuration float64 `json:"acc_duration"`
-	AccID       string  `json:"acc_id"`
-	Acced       bool    `json:"acced"`
-	Hostname    string  `json:"hostname"`
-	IP          string  `json:"ip"`
-	MAC         string  `json:"mac"`
-	Type        string  `json:"type"`
+	AccDuration *float64 `json:"acc_duration,omitempty"`
+	AccID       string   `json:"acc_id"`
+	Acced       bool     `json:"acced"`
+	Hostname    string   `json:"hostname"`
+	IP          string   `json:"ip"`
+	MAC         string   `json:"mac"`
+	Type        string   `json:"type"`
+	Online      *bool    `json:"online,omitempty"`
 }
 
 type uuDevicesResp struct {
-	Status          string `json:"status"`
-	Online          bool   `json:"online"`
-	Devices         []struct {
+	Status  string `json:"status"`
+	Online  bool   `json:"online"`
+	Devices []struct {
 		AccStatus  string       `json:"acc_status"`
+		AccPeriod  *float64     `json:"acc_period,omitempty"`
+		Online     *bool        `json:"online,omitempty"`
 		DeviceInfo uuDeviceInfo `json:"deviceinfo"`
 		Name       string       `json:"name"`
 	} `json:"devices"`
@@ -651,12 +998,33 @@ type uuDevicesResp struct {
 	} `json:"game_mode_setting"`
 }
 
+type uuStatusResp struct {
+	Status                 string `json:"status"`
+	DevicesRefreshInterval int    `json:"devices_refresh_interval"`
+	DeviceSettings         map[string]struct {
+		AutoAcc bool `json:"auto_acc"`
+	} `json:"device_settings"`
+}
+
+type uuAllDevicesResp struct {
+	Status     string `json:"status"`
+	AllDevices []struct {
+		RouterName string `json:"router_name"`
+		Devices    []struct {
+			Custom struct {
+				AutoAcc bool `json:"auto_acc"`
+			} `json:"custom"`
+			DeviceInfo uuDeviceInfo `json:"deviceinfo"`
+		} `json:"devices"`
+	} `json:"all_devices"`
+}
+
 func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) (uuCatalogCache, error) {
 	if c, ok := u.catalog[platform]; ok && time.Since(c.fetchedAt) < uuCatalogTTL {
 		return c, nil
 	}
 	var resp struct {
-		Status   string                                 `json:"status"`
+		Status   string `json:"status"`
 		GameList map[string]map[string][]struct {
 			GameID   string `json:"game_id"`
 			GameName string `json:"game_name"`
@@ -695,7 +1063,7 @@ func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) 
 	}
 
 	seenGames := make(map[string]bool)
-	var routes []gameRoute
+	routes := make([]gameRoute, 0)
 	letters := make([]string, 0, len(resp.GameList[platform]))
 	for letter := range resp.GameList[platform] {
 		letters = append(letters, letter)
@@ -731,7 +1099,9 @@ func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) 
 		serverAuto: serverAuto,
 		fetchedAt:  time.Now(),
 	}
-	u.catalog[platform] = c
+	if len(routes) > 0 {
+		u.catalog[platform] = c
+	}
 	return c, nil
 }
 
@@ -752,7 +1122,7 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 		return gameState{}, err
 	}
 	if u.cfg.UUSessID == "" {
-		return gameState{NeedsAuth: true}, nil
+		return gameState{Devices: []gameDevice{}, NeedsAuth: true}, nil
 	}
 	if err := u.ensureSessionLocked(ctx); err != nil {
 		return gameState{}, err
@@ -785,6 +1155,50 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 		}
 	}
 
+	// Best-effort fetch of /api/status for per-device auto_acc & refresh interval.
+	var statusResp uuStatusResp
+	_ = u.doJSON(ctx, http.MethodGet, "/api/status", nil, u.cfg.UUSessID, u.sess, &statusResp)
+
+	// Best-effort fetch of /api/devicesetting/all-devices for cloud auto_acc fallback.
+	cloudAutoAcc := make(map[string]bool)
+	var allDevs uuAllDevicesResp
+	if err := u.doJSON(ctx, http.MethodGet, "/api/devicesetting/all-devices", nil, u.cfg.UUSessID, u.sess, &allDevs); err == nil && allDevs.Status == "ok" {
+		for _, grp := range allDevs.AllDevices {
+			for _, d := range grp.Devices {
+				k := uuDeviceKey(d.DeviceInfo)
+				if d.Custom.AutoAcc {
+					cloudAutoAcc[k] = true
+				}
+			}
+		}
+	}
+
+	// Local pins are strictly router-scoped and never implicitly fall back to cloud groups.
+	pinScope := u.routerSN
+	if pinScope == "" {
+		pinScope = "_default"
+	}
+	localPins := make(map[string]bool, len(u.cfg.Pinned[pinScope]))
+	for _, f := range u.cfg.Pinned[pinScope] {
+		localPins[f] = true
+	}
+
+	// Determine per-device online state on local br-lan when managing the local router.
+	var probedOnline map[string]bool
+	probedOK := false
+	if devs.Online && u.lanOnline != nil {
+		mac := strings.ToLower(strings.TrimSpace(u.lanMAC()))
+		isLocalRouter := mac == "" || strings.HasPrefix(strings.ToLower(u.routerSN), mac)
+		if isLocalRouter {
+			infos := make([]uuDeviceInfo, 0, len(devs.Devices))
+			for _, d := range devs.Devices {
+				infos = append(infos, d.DeviceInfo)
+			}
+			probedOnline, probedOK = u.lanOnline(ctx, infos)
+		}
+	}
+
+	failedPlatforms := make(map[string]bool)
 	out := make([]gameDevice, 0, len(devs.Devices))
 	for _, d := range devs.Devices {
 		key := uuDeviceKey(d.DeviceInfo)
@@ -792,37 +1206,142 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 		if name == "" {
 			name = d.DeviceInfo.Hostname
 		}
+		accing := d.AccStatus == "acced" || d.DeviceInfo.Acced
 		active := ""
-		if d.AccStatus == "acced" || d.DeviceInfo.Acced {
+		var activeRoute *gameRoute
+		var accDuration int64
+		hasDuration := false
+		if accing {
 			ds := devs.GameModeSetting.DeviceSetting[key]
 			switch {
 			case ds.AccMode == "game" && ds.GameID != "" && ds.ZoneID != "" && ds.ServerID != "":
 				active = ds.GameID + "|" + ds.ZoneID + "|" + ds.ServerID
+				if ds.GameName != "" || ds.ZoneName != "" || ds.ServerName != "" {
+					activeRoute = &gameRoute{
+						ID:     active,
+						Game:   ds.GameName,
+						Region: ds.ZoneName,
+						Server: ds.ServerName,
+					}
+				}
 			case ds.AccMode == "area" && ds.AreaName != "":
 				active = "area|" + ds.AreaName
+				activeRoute = &gameRoute{
+					ID:     active,
+					Game:   "全区服加速",
+					Region: ds.AreaName,
+				}
 			default:
 				active = "active"
 			}
-		}
-		var routes []gameRoute
-		if d.DeviceInfo.Type != "" {
-			if cat, err := u.fetchCatalogLocked(ctx, d.DeviceInfo.Type); err == nil {
-				routes = cat.routes
+			if d.DeviceInfo.AccDuration != nil && *d.DeviceInfo.AccDuration >= 0 {
+				accDuration = int64(*d.DeviceInfo.AccDuration)
+				hasDuration = true
+			} else if d.AccPeriod != nil && *d.AccPeriod >= 0 {
+				accDuration = int64(*d.AccPeriod)
+				hasDuration = true
 			}
 		}
-		online := devs.Online
+
+		routes := make([]gameRoute, 0)
+		routesError := false
+		if d.DeviceInfo.Type != "" {
+			if failedPlatforms[d.DeviceInfo.Type] {
+				routesError = true
+			} else if cat, err := u.fetchCatalogLocked(ctx, d.DeviceInfo.Type); err == nil {
+				if cat.routes != nil {
+					routes = cat.routes
+				}
+			} else {
+				failedPlatforms[d.DeviceInfo.Type] = true
+				routesError = true
+			}
+		}
+
+		online := false
+		onlineUnknown := false
+		if devs.Online {
+			switch {
+			case d.Online != nil:
+				online = *d.Online
+			case d.DeviceInfo.Online != nil:
+				online = *d.DeviceInfo.Online
+			case probedOK:
+				online = probedOnline[key]
+			default:
+				// Remote router or non-OpenWrt host where br-lan neighbor table is unavailable:
+				// mark onlineUnknown so UI clearly distinguishes unverified reachability.
+				online = strings.TrimSpace(d.DeviceInfo.IP) != ""
+				onlineUnknown = true
+			}
+		}
+
+		autoAcc := cloudAutoAcc[key]
+		if ds, ok := statusResp.DeviceSettings[key]; ok {
+			autoAcc = ds.AutoAcc
+		}
+		favorite := localPins[key]
+
 		out = append(out, gameDevice{
-			ID:       key,
-			Name:     name,
-			IP:       d.DeviceInfo.IP,
-			Online:   online,
-			Active:   active,
-			Revision: uuRevision(key, active, d.DeviceInfo.IP, online),
-			Routes:   routes,
+			ID:            key,
+			Name:          name,
+			IP:            d.DeviceInfo.IP,
+			Online:        online,
+			OnlineUnknown: onlineUnknown,
+			Active:        active,
+			ActiveRoute:   activeRoute,
+			AccDuration:   accDuration,
+			HasDuration:   hasDuration,
+			AutoAcc:       autoAcc,
+			Favorite:      favorite,
+			RoutesError:   routesError,
+			Revision:      uuRevision(key, active, d.DeviceInfo.IP, online),
+			Routes:        routes,
 		})
 	}
 
-	vipActive := strings.EqualFold(user.VIP, "yes") || strings.EqualFold(user.VIP, "true") || user.RemainSeconds > 0
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Favorite != out[j].Favorite {
+			return out[i].Favorite
+		}
+		return false
+	})
+
+	routers := make([]gameRouter, 0, len(u.routers))
+	for _, r := range u.routers {
+		rName := strings.TrimSpace(r.FriendlyName)
+		if rName == "" {
+			rName = strings.TrimSpace(r.Name)
+		}
+		if rName == "" {
+			rName = strings.TrimSpace(r.Model)
+		}
+		if rName == "" {
+			rName = r.SN
+		}
+		routers = append(routers, gameRouter{
+			SN:      r.SN,
+			Name:    rName,
+			Model:   r.Model,
+			Type:    r.Type,
+			Version: r.Version,
+			Active:  r.Active,
+			Current: r.SN == u.routerSN,
+		})
+	}
+
+	refreshInterval := 10
+	if statusResp.DevicesRefreshInterval > 0 {
+		refreshInterval = statusResp.DevicesRefreshInterval
+		if refreshInterval < 5 {
+			refreshInterval = 5
+		}
+		if refreshInterval > 60 {
+			refreshInterval = 60
+		}
+	}
+
+	vipActive := strings.EqualFold(user.VIP, "yes") || strings.EqualFold(user.VIP, "true") || strings.EqualFold(user.VIP, "vip") || user.RemainSeconds > 0
 	return gameState{
 		Devices: out,
 		Limit:   user.MaxDevices,
@@ -834,9 +1353,12 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 			ExpireTime:    int64(user.ExpireTime),
 			RemainSeconds: user.RemainSeconds,
 			MaxDevices:    user.MaxDevices,
+			MaxAutoAcc:    int(user.MaxDevicesAutoAcc),
 			MaxRouters:    user.MaxRouters,
 		},
-		RouterSN: u.routerSN,
+		RouterSN:        u.routerSN,
+		Routers:         routers,
+		RefreshInterval: refreshInterval,
 	}, nil
 }
 

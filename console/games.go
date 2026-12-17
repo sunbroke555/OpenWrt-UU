@@ -19,13 +19,30 @@ type gameRoute struct {
 }
 
 type gameDevice struct {
-	ID       string      `json:"id"`
-	Name     string      `json:"name"`
-	IP       string      `json:"ip"`
-	Online   bool        `json:"online"`
-	Active   string      `json:"active"` // empty only when idle
-	Revision string      `json:"revision"`
-	Routes   []gameRoute `json:"routes"`
+	ID            string      `json:"id"`
+	Name          string      `json:"name"`
+	IP            string      `json:"ip"`
+	Online        bool        `json:"online"`
+	OnlineUnknown bool        `json:"onlineUnknown,omitempty"`
+	Active        string      `json:"active"` // empty only when idle
+	ActiveRoute   *gameRoute  `json:"activeRoute,omitempty"`
+	AccDuration   int64       `json:"accDuration"`
+	HasDuration   bool        `json:"hasDuration,omitempty"`
+	AutoAcc       bool        `json:"autoAcc,omitempty"`
+	Favorite      bool        `json:"favorite,omitempty"`
+	RoutesError   bool        `json:"routesError,omitempty"`
+	Revision      string      `json:"revision"`
+	Routes        []gameRoute `json:"routes"`
+}
+
+type gameRouter struct {
+	SN      string `json:"sn"`
+	Name    string `json:"name"`
+	Model   string `json:"model,omitempty"`
+	Type    string `json:"type,omitempty"`
+	Version string `json:"version,omitempty"`
+	Active  bool   `json:"active"`
+	Current bool   `json:"current"`
 }
 
 type gameMembership struct {
@@ -36,15 +53,18 @@ type gameMembership struct {
 	ExpireTime    int64  `json:"expireTime,omitempty"`
 	RemainSeconds int64  `json:"remainSeconds,omitempty"`
 	MaxDevices    int    `json:"maxDevices,omitempty"`
+	MaxAutoAcc    int    `json:"maxAutoAcc,omitempty"`
 	MaxRouters    int    `json:"maxRouters,omitempty"`
 }
 
 type gameState struct {
-	Devices    []gameDevice    `json:"devices"`
-	Limit      int             `json:"limit"` // zero when unspecified
-	Membership *gameMembership `json:"membership,omitempty"`
-	NeedsAuth  bool            `json:"needsAuth,omitempty"`
-	RouterSN   string          `json:"routerSn,omitempty"`
+	Devices         []gameDevice    `json:"devices"`
+	Limit           int             `json:"limit"` // zero when unspecified
+	Membership      *gameMembership `json:"membership,omitempty"`
+	NeedsAuth       bool            `json:"needsAuth,omitempty"`
+	RouterSN        string          `json:"routerSn,omitempty"`
+	Routers         []gameRouter    `json:"routers,omitempty"`
+	RefreshInterval int             `json:"refreshInterval,omitempty"`
 }
 
 type gameCommand struct {
@@ -61,6 +81,8 @@ type gameAccountInput struct {
 	Code        string `json:"code,omitempty"`
 	SessID      string `json:"sessId,omitempty"`
 	RouterSN    string `json:"routerSn,omitempty"`
+	Device      string `json:"device,omitempty"`
+	Enabled     bool   `json:"enabled,omitempty"`
 	Clear       bool   `json:"clear,omitempty"`
 }
 
@@ -68,6 +90,9 @@ type gameAccountStore interface {
 	Configure(context.Context, gameAccountInput) error
 	SendSMSCode(ctx context.Context, countryCode, mobile string) error
 	LoginWithSMS(ctx context.Context, countryCode, mobile, code, routerSN string) error
+	SwitchRouter(ctx context.Context, routerSN string) error
+	SetAutoAcc(ctx context.Context, deviceID string, enabled bool) error
+	SetFavorite(ctx context.Context, deviceID string, enabled bool) error
 }
 
 // A controller must operate on exactly one device, honor Revision and never
@@ -172,6 +197,56 @@ func (a *auth) games(ctx context.Context, w http.ResponseWriter, r *http.Request
 				http.Error(w, err.Error(), 400)
 				return
 			}
+		case "switch-router":
+			if err := store.SwitchRouter(ctx, in.RouterSN); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			state, err := a.controller.State(ctx)
+			if err != nil || state.RouterSN != in.RouterSN {
+				http.Error(w, "尚未确认路由器切换结果，请稍后刷新", 502)
+				return
+			}
+			sendJSON(w, state)
+			return
+		case "auto-acc":
+			if err := store.SetAutoAcc(ctx, in.Device, in.Enabled); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			state, err := a.controller.State(ctx)
+			confirmed := false
+			for _, d := range state.Devices {
+				if d.ID == in.Device && d.AutoAcc == in.Enabled {
+					confirmed = true
+					break
+				}
+			}
+			if err != nil || !confirmed {
+				http.Error(w, "尚未确认自动加速状态变化，请稍后刷新", 502)
+				return
+			}
+			sendJSON(w, state)
+			return
+		case "favorite":
+			if err := store.SetFavorite(ctx, in.Device, in.Enabled); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			state, err := a.controller.State(ctx)
+			confirmed := false
+			for _, d := range state.Devices {
+				if d.ID == in.Device && d.Favorite == in.Enabled {
+					confirmed = true
+					break
+				}
+			}
+			if err != nil || !confirmed {
+				http.Error(w, "尚未确认本地置顶状态变化，请稍后刷新", 502)
+				return
+			}
+			sendJSON(w, state)
+			return
 		default:
 			if err := store.Configure(ctx, in); err != nil {
 				http.Error(w, err.Error(), 400)

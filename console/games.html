@@ -28,17 +28,30 @@ button:disabled{opacity:.5;cursor:not-allowed}
 #reload{font-size:14px;padding:8px 14px}
 #layout{display:grid;grid-template-columns:minmax(230px,32%) minmax(0,1fr);align-items:start;gap:18px}
 aside,article{background:white;border:1px solid #dfe5ea;border-radius:17px;min-width:0}
-aside{padding:12px}aside .line{padding:9px 9px 15px}
+aside{padding:12px}aside .line{padding:9px 9px 10px}
+.tabs{display:flex;gap:6px;padding:0 9px 12px}
+.tabs button{flex:1;padding:6px 10px;font-size:13px;border-color:#dfe5ea}
+.tabs button[aria-pressed=true]{background:#e7f5f0;border-color:#84bfaf;color:#0c5b4c;font-weight:600}
 #devices{display:grid;gap:6px}
 #devices button{display:grid;gap:4px;text-align:left;padding:14px;border-color:transparent;overflow-wrap:anywhere}
 #devices button[aria-pressed=true]{background:#e7f5f0;border-color:#84bfaf}
 #devices strong{font-size:16px}
 #devices .active{color:#10634e}
 #devices small:first-of-type,#ip{font:13px/1.5 ui-monospace,monospace}
+.empty-filter{padding:14px 10px;color:#526776;font-size:13px}
 article{padding:clamp(18px,3vw,30px)}
+#missingNotice{padding:18px 16px;border-radius:12px;background:#fff6e4;color:#714d18;font-size:14px}
 #name{font-size:22px;overflow-wrap:anywhere}
 #current{border-left:3px solid #16836d;padding:8px 13px;background:#f0f7f5;margin-top:16px;overflow-wrap:anywhere}
 #current small{display:block;margin-bottom:3px}
+#duration{display:block;margin-top:4px;color:#115645;font:13px/1.4 ui-monospace,monospace}
+.dev-opts{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding:10px 13px;border:1px solid #e2e8ec;border-radius:11px;background:#fafbfc}
+.toggle-wrap{display:grid;gap:3px}
+.toggle{display:inline-flex;align-items:center;gap:8px;margin:0;font-weight:500;font-size:14px;cursor:pointer}
+.toggle input{width:17px;height:17px;margin:0;padding:0;accent-color:#176858;cursor:pointer}
+.toggle input:disabled{cursor:not-allowed}
+#favBtn{padding:6px 12px;font-size:13px}
+#favBtn.starred{background:#fff7df;border-color:#e2c36b;color:#7a5308}
 label{display:block;font-weight:600;font-size:14px;margin:18px 0 7px}
 select,input{display:block;width:100%;min-width:0}
 #list{overflow-y:auto;max-height:194px;margin-top:8px;padding:3px;display:grid;gap:4px}
@@ -58,6 +71,9 @@ select,input{display:block;width:100%;min-width:0}
 .vip-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .badge{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600;background:#e1f1eb;color:#115645}
 .badge.expired{background:#ffebe7;color:#892c1a}
+#routerWrap{display:flex;align-items:center;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid #e9eef2;flex-wrap:wrap}
+#routerWrap label{margin:0;font-size:13px;color:#526776}
+#routerSelect{width:auto;min-width:220px;max-width:100%;padding:6px 10px;font-size:14px}
 #authBox .actions{margin-top:14px;padding-top:14px}
 .row{display:flex;gap:10px;align-items:center}
 .row button{flex-shrink:0;white-space:nowrap}
@@ -74,17 +90,22 @@ summary{cursor:pointer;color:#526776;font-size:14px;user-select:none}
  #devices strong{font-size:15px}aside .line{padding:5px 7px}
  #devices small:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:124px}
  .actions{gap:8px}.grid{gap:8px}select,input{font-size:16px;padding:9px}
+ #routerSelect{width:100%}
 }
 </style>
 <main>
 <header><b>OpenWrt-UU</b><a href="/" id="back">返回控制台</a></header>
 <div id="preview" hidden>交互预览 · 主机、游戏和区服均为示例。操作仅在本页生效，不会连接网易或改变真实设备。</div>
-<div class="line heading"><h1>游戏加速</h1><div class="vip-meta"><button id="acctBtn" hidden>账号设置</button><button id="reload">刷新状态</button></div></div>
+<div class="line heading"><h1>游戏加速</h1><div class="vip-meta"><small id="syncInfo" hidden></small><button id="acctBtn" hidden>账号设置</button><button id="reload">刷新状态</button></div></div>
 <p role="status" id="feedback" hidden></p>
 <section id="vipBar" class="card" hidden>
 <div class="vip-row">
 <div class="vip-meta"><strong id="vipUser"></strong><span id="vipBadge" class="badge"></span><small id="vipDetail"></small></div>
 <small id="vipQuota"></small>
+</div>
+<div id="routerWrap" hidden>
+<label for="routerSelect">当前路由器</label>
+<select id="routerSelect"></select>
 </div>
 </section>
 <section id="authBox" class="card" hidden>
@@ -112,10 +133,23 @@ summary{cursor:pointer;color:#526776;font-size:14px;user-select:none}
 </section>
 <p id="empty">正在加载主机…</p>
 <div id="layout" hidden>
-<aside><div class="line"><h2>主机</h2><small id="quota"></small></div><div id="devices"></div></aside>
+<aside>
+<div class="line"><h2>主机</h2><small id="quota"></small></div>
+<div class="tabs"><button type="button" id="tabAll" aria-pressed="true">全部主机</button><button type="button" id="tabFav" aria-pressed="false">已置顶</button></div>
+<div id="devices"></div>
+</aside>
 <article>
+<div id="missingNotice" hidden></div>
+<div id="detailBody">
 <div class="line"><h2 id="name"></h2><small id="ip"></small></div>
-<div id="current"><small>当前加速</small><strong id="playing"></strong></div>
+<div id="current"><small>当前加速</small><strong id="playing"></strong><small id="duration" hidden></small></div>
+<div class="dev-opts">
+<div class="toggle-wrap">
+<label class="toggle"><input type="checkbox" id="autoAccChk"><span>开机自动加速（云端）</span></label>
+<small id="autoAccHint" hidden></small>
+</div>
+<button type="button" id="favBtn">☆ 本地置顶</button>
+</div>
 <label for="search">选择游戏</label>
 <input type="search" id="search" autocomplete="off" placeholder="搜索游戏名称">
 <div id="list" role="group" aria-label="游戏列表"></div>
@@ -125,15 +159,18 @@ summary{cursor:pointer;color:#526776;font-size:14px;user-select:none}
 </div>
 <div class="actions"><button id="stop">停止加速</button><button id="apply">开始加速</button></div>
 <small id="hint"></small>
+</div>
 </article></div>
 </main>
 <script>
 'use strict'
 const el=id=>document.getElementById(id)
-let model,device,route,busy=false,stale=true
+let model,device,route,selectedId=null,selectedName='',busy=false,stale=true,syncFailed=false,favOnly=false,lastSyncMs=0,noteKind=''
+let epoch=0,syncTimer=0,pollController=null,pollInFlight=false
 const choices=new Map()
-async function exchange(command){
- const response=await fetch('/game-control',command?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command)}:{cache:'no-store'})
+async function exchange(command,signal){
+ const opts=command?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command),signal}:{cache:'no-store',signal}
+ const response=await fetch('/game-control',opts)
  if(!response.ok)throw Error((await response.text()).trim()||'连接失败，请刷新')
  return response.json()
 }
@@ -143,9 +180,52 @@ async function saveAccount(payload){
  return response.json()
 }
 // PREVIEW_ADAPTER
-const current=d=>d.routes.find(r=>r.id===d.active)
-const summary=r=>[r.game,r.region,r.server].join(' · ')
-const used=()=>model.devices.filter(d=>d.active).length
+const deviceRoutes=d=>Array.isArray(d?.routes)?d.routes:[]
+const allDevices=()=>Array.isArray(model?.devices)?model.devices:[]
+const current=d=>(d?.active?(deviceRoutes(d).find(r=>r.id===d.active)||d.activeRoute||null):null)
+const summary=r=>r?[r.game,r.region,r.server].filter(Boolean).join(' · '):''
+const used=()=>allDevices().filter(d=>d.active).length
+const autoAccUsed=()=>allDevices().filter(d=>d.autoAcc).length
+function cancelPoll(){
+ clearTimeout(syncTimer)
+ syncTimer=0
+ if(pollController){
+  try{pollController.abort()}catch{}
+  pollController=null
+ }
+ pollInFlight=false
+}
+function invalidatePolls(){
+ epoch++
+ cancelPoll()
+}
+function formatDuration(sec){
+ const s=Math.max(0,Math.floor(sec||0))
+ const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),r=s%60
+ if(h>0)return h+'小时 '+m+'分 '+r+'秒'
+ if(m>0)return m+'分 '+r+'秒'
+ return r+'秒'
+}
+function updateDuration(){
+ const box=el('duration')
+ if(!device||!device.active){box.hidden=true;return}
+ const raw=typeof device.accDuration==='number'&&Number.isFinite(device.accDuration)?device.accDuration:null
+ const hasNum=(raw!==null&&raw>0)||(Boolean(device.hasDuration)&&(raw===null||raw>=0))
+ if(!hasNum){
+  box.textContent=syncFailed?'时长暂不可用（同步中断，状态待确认）':'已加速（时长暂不可用）'
+  box.hidden=false
+  return
+ }
+ const baseSec=raw!==null?raw:0
+ if(syncFailed){
+  box.textContent='上次已知已加速 '+formatDuration(baseSec)+'（同步中断，状态待确认）'
+  box.hidden=false
+  return
+ }
+ const elapsed=lastSyncMs?Math.max(0,Math.floor((Date.now()-lastSyncMs)/1000)):0
+ box.textContent='已加速 '+formatDuration(baseSec+elapsed)
+ box.hidden=false
+}
 function control(label,selected,fn){
  const button=document.createElement('button')
  button.textContent=label
@@ -153,19 +233,28 @@ function control(label,selected,fn){
  button.onclick=fn
  return button
 }
-function note(msg,error=false){
+function note(msg,error=false,kind=''){
+ noteKind=msg?kind:''
  el('feedback').hidden=!msg
  el('feedback').classList.toggle('error',error)
  el('feedback').textContent=msg
 }
+function updateSyncStamp(){
+ const s=el('syncInfo')
+ if(!lastSyncMs||!model||model.needsAuth){s.hidden=true;return}
+ const t=new Date(lastSyncMs).toLocaleTimeString('zh-CN',{hour12:false})
+ s.textContent=syncFailed?'同步失败 · 上次 '+t:'自动同步 · '+t
+ s.hidden=false
+}
 function renderVip(){
  const m=model?.membership
  const needs=Boolean(model?.needsAuth)
- el('acctBtn').hidden=!model||needs
- el('clearAcct').hidden=needs
- el('cancelAcct').hidden=needs
+ el('acctBtn').hidden=needs
+ el('clearAcct').hidden=!model||needs
+ el('cancelAcct').hidden=!model||needs
  if(needs)el('authBox').hidden=false
  el('vipBar').hidden=!m
+ updateSyncStamp()
  if(!m)return
  el('vipUser').textContent=m.nickname||m.mobile||'网易 UU 账号'
  el('vipBadge').textContent=m.active?'会员有效':'非会员或已过期'
@@ -181,63 +270,127 @@ function renderVip(){
   parts.push('剩余 '+days+' 天 '+hrs+' 小时')
  }
  el('vipDetail').textContent=parts.join(' · ')
- el('vipQuota').textContent=m.maxDevices?'同时加速上限 '+m.maxDevices+' 台':''
+ const qParts=[]
+ if(m.maxDevices)qParts.push('同时加速上限 '+m.maxDevices+' 台')
+ if(m.maxAutoAcc)qParts.push('自动加速上限 '+m.maxAutoAcc+' 台')
+ el('vipQuota').textContent=qParts.join(' · ')
+
+ const routers=Array.isArray(model?.routers)?model.routers:[]
+ const rw=el('routerWrap'),rs=el('routerSelect')
+ rw.hidden=routers.length<=1
+ if(routers.length>1){
+  rs.replaceChildren(...routers.map(r=>{
+   const tag=r.active?'在线':'离线'
+   const ver=r.version?' · '+r.version:''
+   return new Option((r.name||r.sn)+'（'+tag+ver+'）',r.sn)
+  }))
+  rs.value=model.routerSn||(routers.find(r=>r.current)||routers[0]).sn
+ }
+}
+function visibleDevices(){
+ const all=allDevices()
+ return favOnly?all.filter(d=>d.favorite):all
 }
 function render(){
  renderVip()
- const entries=model.devices||[]
- el('empty').hidden=entries.length>0||Boolean(model.needsAuth)
+ const all=allDevices()
+ el('tabAll').setAttribute('aria-pressed',String(!favOnly))
+ el('tabFav').setAttribute('aria-pressed',String(favOnly))
+ const favCount=all.filter(d=>d.favorite).length
+ el('tabFav').textContent=favCount?'已置顶 ('+favCount+')':'已置顶'
+ el('empty').hidden=all.length>0||Boolean(model?.needsAuth)
  el('empty').textContent='暂未发现可用主机，请确认主机已联网后刷新。'
- el('layout').hidden=!entries.length
- if(!entries.length){device=null;return}
+ el('layout').hidden=!all.length
+ if(!all.length){device=null;route=null;return}
+ const entries=visibleDevices()
  el('quota').textContent='加速中 '+used()+(model.limit?' / '+model.limit:'')
- el('devices').replaceChildren(...entries.map(d=>{
-  const b=control('',d.id===device.id,()=>{if(d.id!==device.id){note('');select(d)}})
-  const label=document.createElement('strong'),ip=document.createElement('small'),desc=document.createElement('small')
-  label.textContent=d.name
-  ip.textContent=d.ip
-  const active=current(d)
-  desc.textContent=d.active?(active?active.game+' · '+active.region:'加速中'):d.online?'在线 · 待加速':'离线'
-  if(d.active)desc.className='active'
-  b.append(label,ip,desc)
-  return b
- }))
- const selected=el('devices').querySelector('[aria-pressed=true]')
- if(el('devices').scrollWidth>el('devices').clientWidth){
-  el('devices').scrollLeft=selected.getBoundingClientRect().left-el('devices').getBoundingClientRect().left+el('devices').scrollLeft-3
+ if(!entries.length){
+  const msg=document.createElement('div')
+  msg.className='empty-filter'
+  msg.textContent='暂无本地置顶主机，可切回「全部主机」将常用主机设为本地置顶。'
+  el('devices').replaceChildren(msg)
+ }else{
+  el('devices').replaceChildren(...entries.map(d=>{
+   const b=control('',Boolean(device&&d.id===device.id),()=>{if(!device||d.id!==device.id){note('');select(d)}})
+   const label=document.createElement('strong'),ip=document.createElement('small'),desc=document.createElement('small')
+   label.textContent=(d.favorite?'★ ':'')+d.name
+   ip.textContent=d.ip||'未获取 IP'
+   const active=current(d)
+   const activeLabel=active?[active.game,active.region].filter(Boolean).join(' · '):''
+   const onlineText=d.onlineUnknown?(d.online?'在线状态未核实 · 可尝试加速':'在线状态未核实（无 IP）'):d.online?'在线 · 待加速':'离线'
+   desc.textContent=d.active?(activeLabel||'加速中'):onlineText
+   if(d.active)desc.className='active'
+   b.append(label,ip,desc)
+   return b
+  }))
+  const selected=el('devices').querySelector('[aria-pressed=true]')
+  if(selected&&el('devices').scrollWidth>el('devices').clientWidth){
+   el('devices').scrollLeft=selected.getBoundingClientRect().left-el('devices').getBoundingClientRect().left+el('devices').scrollLeft-3
+  }
  }
+ const visibleTarget=device&&entries.some(d=>d.id===device.id)?device:null
+ if(!visibleTarget){
+  el('detailBody').hidden=true
+  el('missingNotice').hidden=false
+  if(favOnly&&!entries.length){
+   el('missingNotice').textContent='当前「已置顶」列表为空，请切回「全部主机」选择主机或设置本地置顶。'
+  }else if(favOnly&&device){
+   el('missingNotice').textContent='当前选定主机（'+device.name+'）不在「已置顶」列表中，请在左侧选择已置顶主机或切回「全部主机」。'
+  }else if(selectedId){
+   el('missingNotice').textContent='原选定主机'+(selectedName?'（'+selectedName+'）':'')+'已离线或从列表中消失，请在左侧重新选择要操作的主机。'
+  }else{
+   el('missingNotice').textContent='请在左侧选择一台主机。'
+  }
+  buttons()
+  return
+ }
+ el('missingNotice').hidden=true
+ el('detailBody').hidden=false
  el('name').textContent=device.name
- el('ip').textContent=device.ip
+ el('ip').textContent=device.ip||'未获取 IP'
  const active=current(device)
- el('playing').textContent=active?summary(active):device.active?'加速中，当前区服信息暂不可用':device.online?'未开启':'设备离线'
+ el('playing').textContent=active?summary(active):device.active?'加速中，当前区服信息暂不可用':device.onlineUnknown?(device.online?'未开启（远端在线状态未核实）':'未开启（远端在线状态未核实，无 IP）'):device.online?'未开启':'设备离线'
+ updateDuration()
+ el('autoAccChk').checked=Boolean(device.autoAcc)
+ el('favBtn').textContent=device.favorite?'★ 取消本地置顶':'☆ 本地置顶'
+ el('favBtn').classList.toggle('starred',Boolean(device.favorite))
  games()
 }
 function select(d){
  device=d
+ selectedId=d?d.id:null
+ selectedName=d?d.name:''
  el('search').value=''
- route=d.routes.find(r=>r.id===choices.get(d.id))||current(d)||d.routes[0]
+ const list=deviceRoutes(d)
+ const userPick=d?choices.get(d.id):null
+ route=(userPick&&list.find(r=>r.id===userPick))||list.find(r=>r.id===d?.active)||list[0]||null
  render()
 }
 function games(){
+ const listRoutes=deviceRoutes(device)
  const q=el('search').value.trim().toLowerCase()
- const names=[...new Set(device.routes.map(r=>r.game))].filter(s=>s.toLowerCase().includes(q))
+ const names=[...new Set(listRoutes.map(r=>r.game))].filter(s=>s.toLowerCase().includes(q))
  const list=el('list')
  list.replaceChildren(...names.map(name=>{
   const chosen=name===route?.game
   const b=control(name,chosen,()=>{
    if(chosen)return
    const pos=list.scrollTop
-   route=device.routes.find(r=>r.game===name)
+   route=listRoutes.find(r=>r.game===name)||null
+   if(route&&device)choices.set(device.id,route.id)
    games()
    list.scrollTop=pos
-   list.querySelector('[aria-pressed=true]').focus({preventScroll:true})
+   const curBtn=list.querySelector('[aria-pressed=true]')
+   if(curBtn)curBtn.focus({preventScroll:true})
   })
   const mark=document.createElement('span')
   mark.textContent=chosen?'已选择':name===current(device)?.game?'当前':''
   b.append(mark)
   return b
  }))
- if(!names.length)list.textContent=device.routes.length?'没有匹配的游戏':'此主机暂无游戏列表'
+ if(!names.length){
+  list.textContent=listRoutes.length?'没有匹配的游戏':device.routesError?'游戏列表加载失败，请刷新重试':'此主机暂无游戏列表'
+ }
  regions()
 }
 function options(id,items,value){
@@ -247,57 +400,195 @@ function options(id,items,value){
  sel.disabled=!items.length
 }
 function regions(){
- const routes=device.routes.filter(r=>r.game===route?.game)
- const regions=[...new Set(routes.map(r=>r.region))]
- options('region',regions.map(v=>[v,v]),route?.region)
+ const listRoutes=deviceRoutes(device)
+ const routes=route?listRoutes.filter(r=>r.game===route.game):[]
+ const regs=[...new Set(routes.map(r=>r.region))]
+ options('region',regs.map(v=>[v,v]),route?.region)
  options('server',routes.filter(r=>r.region===route?.region).map(r=>[r.server,r.id]),route?.id)
- if(route)choices.set(device.id,route.id)
  buttons()
 }
 function buttons(){
  el('reload').disabled=busy
+ el('routerSelect').disabled=busy
  el('layout').inert=busy
- if(!device)return
+ const visibleTarget=device&&visibleDevices().some(d=>d.id===device.id)?device:null
+ if(!visibleTarget){
+  el('stop').disabled=true
+  el('apply').disabled=true
+  el('autoAccChk').disabled=true
+  el('favBtn').disabled=true
+  return
+ }
+ const listRoutes=deviceRoutes(device)
  const full=model.limit>0&&used()>=model.limit&&!device.active
- const same=route?.id===device.active
- const visible=route&&route.game.toLowerCase().includes(el('search').value.trim().toLowerCase())
+ const maxAuto=Number(model?.membership?.maxAutoAcc||0)
+ const autoFull=maxAuto>0&&autoAccUsed()>=maxAuto&&!device.autoAcc
+ el('autoAccChk').disabled=busy||stale||autoFull
+ el('autoAccHint').hidden=!autoFull
+ if(autoFull)el('autoAccHint').textContent='已达自动加速上限（'+autoAccUsed()+'/'+maxAuto+'），请先关闭其他设备的自动加速'
+ el('favBtn').disabled=busy||stale
+ const same=Boolean(route&&route.id===device.active)
+ const visible=Boolean(route&&route.game.toLowerCase().includes(el('search').value.trim().toLowerCase()))
  el('stop').hidden=!device.active
  el('stop').disabled=stale||busy
  el('apply').disabled=busy||stale||!device.online||!visible||same||full
  el('apply').textContent=device.active?(same?'正在加速':'切换加速'):'开始加速'
- el('hint').textContent=stale?'状态待确认，请先刷新':!device.online?'主机离线，暂时无法启动':full?'已达同时加速上限，请先停止一台主机':!visible?'请选择列表中的游戏':device.name+' · '+summary(route)
+ el('hint').textContent=stale?'状态已过期或待确认，请先刷新':!listRoutes.length?(device.routesError?'游戏列表获取失败，仍可停止当前加速或刷新重试':'此主机暂无可用游戏列表'):!device.online?(device.onlineUnknown?'远端在线状态未核实且缺少 IP，暂时无法启动':'主机离线，暂时无法启动'):full?'已达同时加速上限，请先停止一台主机':!visible?'请选择列表中的游戏':device.name+' · '+summary(route)+(device.onlineUnknown?'（远端在线状态未核实）':'')
 }
 el('search').oninput=games
 el('region').onchange=()=>{
- route=device.routes.find(r=>r.game===route.game&&r.region===el('region').value)
+ const listRoutes=deviceRoutes(device)
+ route=route?listRoutes.find(r=>r.game===route.game&&r.region===el('region').value)||null:null
+ if(route&&device)choices.set(device.id,route.id)
  regions()
 }
-el('server').onchange=()=>{route=device.routes.find(r=>r.id===el('server').value);regions()}
+el('server').onchange=()=>{
+ const listRoutes=deviceRoutes(device)
+ route=listRoutes.find(r=>r.id===el('server').value)||null
+ if(route&&device)choices.set(device.id,route.id)
+ regions()
+}
+function applyState(next,{preserveUi=false,resetSelection=false}={}){
+ const prevRouter=model?.routerSn||''
+ const nextRouter=next?.routerSn||''
+ const routerChanged=Boolean(prevRouter&&nextRouter&&prevRouter!==nextRouter)
+ if(routerChanged){
+  choices.clear()
+  favOnly=false
+  resetSelection=true
+ }
+ const prevId=resetSelection?null:selectedId
+ const prevName=resetSelection?'':selectedName
+ const prevSearch=el('search').value
+ const entries=Array.isArray(next?.devices)?next.devices:[]
+ model=next
+ lastSyncMs=Date.now()
+ syncFailed=false
+ stale=false
+ if(noteKind==='sync-error'||noteKind==='stale-error')note('')
+ if(!next.needsAuth)el('authBox').hidden=true
+ if(next.needsAuth){
+  device=null
+  route=null
+  selectedId=null
+  selectedName=''
+  render()
+ }else if(!entries.length){
+  // Keep selectedId/selectedName across a transient empty list under the same account & router
+  // so a different device appearing later will not be auto-selected without user confirmation.
+  device=null
+  route=null
+  selectedId=prevId
+  selectedName=prevName
+  render()
+ }else if(prevId){
+  const target=entries.find(d=>d.id===prevId)
+  if(!target){
+   // Never silently jump to another device when the previously selected device disappears.
+   device=null
+   route=null
+   selectedId=prevId
+   selectedName=prevName
+   render()
+  }else if(preserveUi){
+   device=target
+   selectedId=target.id
+   selectedName=target.name
+   const list=deviceRoutes(device)
+   const userPick=choices.get(device.id)
+   route=(userPick&&list.find(r=>r.id===userPick))||list.find(r=>r.id===device.active)||list[0]||null
+   render()
+   if(el('search').value!==prevSearch){el('search').value=prevSearch;games()}
+  }else{
+   select(target)
+  }
+ }else{
+  select(entries[0])
+ }
+ scheduleSync()
+}
+function scheduleSync(){
+ clearTimeout(syncTimer)
+ syncTimer=0
+ if(!model||model.needsAuth)return
+ const sec=Math.max(5,Math.min(60,Number(model.refreshInterval)||10))
+ const myEpoch=epoch
+ syncTimer=setTimeout(()=>{
+  syncTimer=0
+  if(myEpoch!==epoch||!model||model.needsAuth)return
+  if(busy||pollInFlight||document.visibilityState!=='visible'||!el('authBox').hidden){
+   scheduleSync()
+   return
+  }
+  runSilentSync(myEpoch)
+ },sec*1000)
+}
+async function runSilentSync(myEpoch){
+ if(pollInFlight||busy||myEpoch!==epoch)return
+ pollInFlight=true
+ const ctrl=typeof AbortController!=='undefined'?new AbortController():null
+ pollController=ctrl
+ try{
+  const next=await exchange(null,ctrl?.signal)
+  if(myEpoch!==epoch||ctrl?.signal?.aborted)return
+  applyState(next,{preserveUi:true})
+ }catch(e){
+  if(myEpoch!==epoch||ctrl?.signal?.aborted||e?.name==='AbortError')return
+  syncFailed=true
+  stale=true
+  updateSyncStamp()
+  updateDuration()
+  buttons()
+  const t=lastSyncMs?new Date(lastSyncMs).toLocaleTimeString('zh-CN',{hour12:false}):''
+  note('自动同步失败'+(t?'（上次成功 '+t+'）':'')+'，状态已过期，请点击刷新确认',true,'sync-error')
+ }finally{
+  if(pollController===ctrl)pollController=null
+  pollInFlight=false
+  if(myEpoch===epoch&&model&&!model.needsAuth)scheduleSync()
+ }
+}
 async function run(action){
  if(busy||action&&stale)return
+ if(action&&action!=='stop'&&!route)return
  const id=device?.id
  const command=action?{action,device:id,revision:device.revision,route:action==='stop'?'':route.id}:null
  if(action==='stop'&&!confirm('停止 '+device.name+'（'+device.ip+'）的加速？'))return
+ invalidatePolls()
+ const myEpoch=epoch
  busy=true
  buttons()
  note(action?'正在确认主机状态…':'')
  try{
   const next=await exchange(command)
-  const target=next.devices.find(d=>d.id===id)
+  if(myEpoch!==epoch)return
+  const entries=Array.isArray(next?.devices)?next.devices:[]
+  const target=entries.find(d=>d.id===id)
   if(command&&(!target||target.active!==command.route))throw Error('尚未确认状态变化，请刷新')
-  model=next
   if(!command)choices.clear()
-  stale=false
-  if(next.devices&&next.devices.length)select(target||next.devices[0])
-  else render()
-  if(!next.needsAuth)el('authBox').hidden=true
+  else if(id)choices.delete(id)
+  applyState(next,{preserveUi:false})
   note(action?target.name+(action==='stop'?' 已停止加速':' 已更新加速设置'):'')
  }catch(e){
+  if(myEpoch!==epoch)return
   stale=true
-  if(!model)el('empty').hidden=true
-  note(e.message||'无法获取状态，请刷新重试',true)
- }finally{busy=false;buttons()}
+  if(!model){
+   el('empty').hidden=true
+   el('acctBtn').hidden=false
+  }else{
+   syncFailed=true
+   updateSyncStamp()
+   updateDuration()
+  }
+  note(e.message||'无法获取状态，请刷新重试',true,'stale-error')
+ }finally{
+  if(myEpoch===epoch){
+   busy=false
+   buttons()
+   if(model&&!model.needsAuth)scheduleSync()
+  }
+ }
 }
+setInterval(updateDuration,1000)
 let codeWait=0,codeTimer=0
 function updateCodeBtn(){
  const btn=el('sendCodeBtn')
@@ -319,18 +610,22 @@ async function sendSmsCode(){
  const countryCode=el('ccInput').value.trim()||'+86'
  const mobile=el('mobileInput').value.trim()
  if(!mobile){note('请输入手机号',true);el('mobileInput').focus();return}
+ invalidatePolls()
+ const myEpoch=epoch
  busy=true
  buttons()
  updateCodeBtn()
  note('正在发送短信验证码…')
  try{
   await saveAccount({action:'send-code',countryCode,mobile})
+  if(myEpoch!==epoch)return
   startCountdown()
   note('验证码已发送，请查收短信')
   el('codeInput').focus()
  }catch(e){
+  if(myEpoch!==epoch)return
   note(e.message||'发送验证码失败',true)
- }finally{busy=false;buttons();updateCodeBtn()}
+ }finally{if(myEpoch===epoch){busy=false;buttons();updateCodeBtn()}}
 }
 async function submitSmsLogin(){
  if(busy)return
@@ -340,22 +635,24 @@ async function submitSmsLogin(){
  const routerSn=el('snInput').value.trim()
  if(!mobile){note('请输入手机号',true);el('mobileInput').focus();return}
  if(!code){note('请输入短信验证码',true);el('codeInput').focus();return}
+ invalidatePolls()
+ const myEpoch=epoch
  busy=true
  buttons()
  updateCodeBtn()
  note('正在登录网易 UU 并连接路由器…')
  try{
   const next=await saveAccount({action:'sms-login',countryCode,mobile,code,routerSn})
-  model=next
-  stale=false
+  if(myEpoch!==epoch)return
   el('codeInput').value=''
-  el('authBox').hidden=!next.needsAuth
-  if(next.devices&&next.devices.length)select(next.devices[0])
-  else render()
+  choices.clear()
+  favOnly=false
+  applyState(next,{resetSelection:true})
   note('已登录网易 UU 账号')
  }catch(e){
+  if(myEpoch!==epoch)return
   note(e.message||'验证码登录失败',true)
- }finally{busy=false;buttons();updateCodeBtn()}
+ }finally{if(myEpoch===epoch){busy=false;buttons();updateCodeBtn()}}
 }
 async function submitAccount(clear){
  if(busy)return
@@ -363,30 +660,135 @@ async function submitAccount(clear){
  const routerSn=el('snInput').value.trim()
  if(!clear&&!sessId){note('请输入 uu_sess_id',true);return}
  if(clear&&!confirm('确定退出并清除已保存的 UU 账号凭证？'))return
+ invalidatePolls()
+ const myEpoch=epoch
  busy=true
  buttons()
  updateCodeBtn()
  note(clear?'正在清除凭证…':'正在验证并连接网易 UU…')
  try{
   const next=await saveAccount(clear?{clear:true}:{sessId,routerSn})
-  model=next
-  stale=false
+  if(myEpoch!==epoch)return
   el('sessInput').value=''
-  el('authBox').hidden=!next.needsAuth
-  if(next.devices&&next.devices.length)select(next.devices[0])
-  else render()
+  choices.clear()
+  favOnly=false
+  applyState(next,{resetSelection:true})
   note(clear?'已退出并清除账号凭证':'已连接网易 UU 账号')
  }catch(e){
+  if(myEpoch!==epoch)return
   note(e.message||'账号配置失败',true)
- }finally{busy=false;buttons();updateCodeBtn()}
+ }finally{if(myEpoch===epoch){busy=false;buttons();updateCodeBtn()}}
 }
-el('acctBtn').onclick=()=>{el('authBox').hidden=!el('authBox').hidden}
-el('cancelAcct').onclick=()=>{el('authBox').hidden=true}
+async function toggleAutoAcc(){
+ if(busy||stale||!device)return
+ const targetId=device.id
+ const enabled=el('autoAccChk').checked
+ invalidatePolls()
+ const myEpoch=epoch
+ busy=true
+ buttons()
+ note(enabled?'正在开启自动加速…':'正在关闭自动加速…')
+ try{
+  const next=await saveAccount({action:'auto-acc',device:targetId,enabled})
+  if(myEpoch!==epoch)return
+  const updated=(Array.isArray(next?.devices)?next.devices:[]).find(d=>d.id===targetId)
+  applyState(next,{preserveUi:true})
+  if(!updated||Boolean(updated.autoAcc)!==enabled){
+   stale=true
+   buttons()
+   note('尚未确认自动加速状态变化，已恢复为当前实际状态，请稍后刷新',true,'stale-error')
+   return
+  }
+  note(enabled?'已开启开机自动加速':'已关闭开机自动加速')
+ }catch(e){
+  if(myEpoch!==epoch)return
+  el('autoAccChk').checked=!enabled
+  stale=true
+  syncFailed=true
+  updateSyncStamp()
+  updateDuration()
+  buttons()
+  note((e.message||'更新自动加速设置失败')+'，状态待确认，请刷新核实',true,'stale-error')
+ }finally{if(myEpoch===epoch){busy=false;buttons();if(model&&!model.needsAuth)scheduleSync()}}
+}
+async function toggleFavorite(){
+ if(busy||stale||!device)return
+ const targetId=device.id
+ const enabled=!device.favorite
+ invalidatePolls()
+ const myEpoch=epoch
+ busy=true
+ buttons()
+ try{
+  const next=await saveAccount({action:'favorite',device:targetId,enabled})
+  if(myEpoch!==epoch)return
+  const updated=(Array.isArray(next?.devices)?next.devices:[]).find(d=>d.id===targetId)
+  applyState(next,{preserveUi:true})
+  if(!updated||Boolean(updated.favorite)!==enabled){
+   stale=true
+   buttons()
+   note('尚未确认本地置顶状态变化，已恢复为当前实际状态，请稍后刷新',true,'stale-error')
+   return
+  }
+  note(enabled?'已设为本地置顶':'已取消本地置顶')
+ }catch(e){
+  if(myEpoch!==epoch)return
+  stale=true
+  syncFailed=true
+  updateSyncStamp()
+  updateDuration()
+  buttons()
+  note((e.message||'更新本地置顶失败')+'，状态待确认，请刷新核实',true,'stale-error')
+ }finally{if(myEpoch===epoch){busy=false;buttons();if(model&&!model.needsAuth)scheduleSync()}}
+}
+async function switchRouter(){
+ if(busy)return
+ const routerSn=el('routerSelect').value
+ if(!routerSn||(!stale&&routerSn===model?.routerSn))return
+ invalidatePolls()
+ const myEpoch=epoch
+ busy=true
+ buttons()
+ note('正在切换路由器…')
+ try{
+  const next=await saveAccount({action:'switch-router',routerSn})
+  if(myEpoch!==epoch)return
+  choices.clear()
+  favOnly=false
+  applyState(next,{resetSelection:true})
+  if(next?.routerSn!==routerSn){
+   stale=true
+   buttons()
+   note('尚未确认路由器切换结果，已恢复当前路由器，请稍后刷新',true,'stale-error')
+   return
+  }
+  note('已切换路由器')
+ }catch(e){
+  if(myEpoch!==epoch)return
+  stale=true
+  syncFailed=true
+  updateSyncStamp()
+  updateDuration()
+  buttons()
+  note((e.message||'切换路由器失败')+'，当前路由器待确认，请刷新核实',true,'stale-error')
+ }finally{if(myEpoch===epoch){busy=false;buttons();if(model&&!model.needsAuth)scheduleSync()}}
+}
+el('acctBtn').onclick=()=>{
+ el('authBox').hidden=!el('authBox').hidden
+ if(!el('authBox').hidden)cancelPoll()
+ else scheduleSync()
+}
+el('cancelAcct').onclick=()=>{el('authBox').hidden=true;scheduleSync()}
 el('sendCodeBtn').onclick=sendSmsCode
 el('smsLoginBtn').onclick=submitSmsLogin
 el('codeInput').onkeydown=e=>{if(e.key==='Enter')submitSmsLogin()}
 el('saveAcct').onclick=()=>submitAccount(false)
 el('clearAcct').onclick=()=>submitAccount(true)
+el('autoAccChk').onchange=toggleAutoAcc
+el('favBtn').onclick=toggleFavorite
+el('routerSelect').onchange=switchRouter
+el('tabAll').onclick=()=>{favOnly=false;render()}
+el('tabFav').onclick=()=>{favOnly=true;render()}
 el('reload').onclick=()=>run()
 el('apply').onclick=()=>run(device.active?'switch':'start')
 el('stop').onclick=()=>run('stop')
