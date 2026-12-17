@@ -5,7 +5,7 @@
 <meta name="referrer" content="no-referrer">
 <title>OpenWrt-UU 控制台</title>
 <script>
-(()=>{try{const t=localStorage.getItem('uu_theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;if(localStorage.getItem('uu_rail')==='1')document.documentElement.dataset.rail='collapsed'}catch{}})()
+(()=>{try{const m=localStorage.getItem('uu_theme')||'auto';const light=m==='light'||(m==='auto'&&matchMedia('(prefers-color-scheme: light)').matches);document.documentElement.dataset.theme=light?'light':'dark';document.documentElement.dataset.themeMode=m==='light'||m==='dark'?m:'auto';if(localStorage.getItem('uu_rail')==='1')document.documentElement.dataset.rail='collapsed'}catch{}})()
 </script>
 <style>
 :root,[data-theme="dark"]{
@@ -118,6 +118,9 @@ button.ghost{background:transparent;border-color:transparent;color:var(--muted)}
 button.ghost:hover:enabled{background:var(--accent);color:var(--fg)}
 button.icon-btn{width:38px;height:38px;padding:0;border-radius:var(--radius-md);background:transparent;border:1px solid transparent;color:var(--muted)}
 button.icon-btn:hover:enabled{background:var(--accent);color:var(--fg)}
+button.theme-toggle{width:auto;min-width:36px;height:36px;padding:0 10px;font-size:12.5px;border-color:var(--border);background:var(--secondary);color:var(--fg)}
+button.theme-toggle:hover:enabled{background:var(--accent)}
+@media(max-width:520px){button.theme-toggle{padding:0;width:36px}button.theme-toggle .t-label{display:none}}
 .btn-link{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:7px 14px;border-radius:var(--radius-md);font-weight:600;font-size:13.5px;text-decoration:none;border:1px solid var(--primary);background:var(--primary);color:var(--primary-fg);transition:background-color .16s var(--ease)}
 .btn-link:hover{background:var(--primary-hover);border-color:var(--primary-hover)}
 input,select{display:block;width:100%;min-width:0;min-height:40px;padding:9px 12px;background:var(--bg);border:1px solid var(--border-strong)}
@@ -647,26 +650,36 @@ fieldset h3{font-size:14.5px;margin-bottom:4px}
 <script>
 const el=id=>document.getElementById(id)
 const PANE_TITLES={home:'运行概览',clients:'局域网设备',net:'网络配置',system:'系统与固件'}
-const SUN_ICON='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>'
-const MOON_ICON='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
-function currentTheme(){return document.documentElement.dataset.theme==='light'?'light':'dark'}
-function syncThemeButtons(){
- const light=currentTheme()==='light'
+const SUN_ICON='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>'
+const MOON_ICON='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+const AUTO_ICON='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>'
+const themeMedia=window.matchMedia?window.matchMedia('(prefers-color-scheme: light)'):null
+function themeMode(){
+ const m=document.documentElement.dataset.themeMode
+ return m==='light'||m==='dark'?m:'auto'
+}
+function applyTheme(mode,persist=false){
+ const m=mode==='light'||mode==='dark'?mode:'auto'
+ const light=m==='light'||(m==='auto'&&Boolean(themeMedia?.matches))
+ document.documentElement.dataset.themeMode=m
+ document.documentElement.dataset.theme=light?'light':'dark'
+ if(persist){try{localStorage.setItem('uu_theme',m)}catch{}}
+ const icon=m==='light'?SUN_ICON:m==='dark'?MOON_ICON:AUTO_ICON
+ const label=m==='light'?'浅色':m==='dark'?'深色':'自动'
+ const tip=m==='auto'?'主题：跟随系统（点击切换浅色）':m==='light'?'主题：浅色（点击切换深色）':'主题：深色（点击切换跟随系统）'
  document.querySelectorAll('.theme-toggle').forEach(btn=>{
-  btn.innerHTML=light?MOON_ICON:SUN_ICON
-  const tip=light?'切换到深色主题':'切换到浅色主题'
+  btn.innerHTML=icon+'<span class="t-label">'+label+'</span>'
   btn.setAttribute('aria-label',tip)
   btn.title=tip
  })
 }
 function toggleTheme(){
- const next=currentTheme()==='light'?'dark':'light'
- document.documentElement.dataset.theme=next
- try{localStorage.setItem('uu_theme',next)}catch{}
- syncThemeButtons()
+ const cur=themeMode()
+ applyTheme(cur==='auto'?'light':cur==='light'?'dark':'auto',true)
 }
 document.querySelectorAll('.theme-toggle').forEach(btn=>btn.onclick=toggleTheme)
-syncThemeButtons()
+if(themeMedia?.addEventListener)themeMedia.addEventListener('change',()=>{if(themeMode()==='auto')applyTheme('auto',false)})
+applyTheme(themeMode(),false)
 
 function syncRailButton(){
  const collapsed=document.documentElement.dataset.rail==='collapsed'
