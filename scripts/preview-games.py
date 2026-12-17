@@ -21,7 +21,7 @@ const demo={limit:2,routerSn:'openwrt-main',refreshInterval:30,
  routers:[{sn:'openwrt-main',name:'OpenWrt 主路由',type:'openwrt',version:'v14.14.4',active:true,current:true},{sn:'openwrt-study',name:'书房旁路由',type:'openwrt',version:'v14.14.4',active:true,current:false}],
  membership:{nickname:'UU玩家',vip:'yes',active:true,expireTime:1817263343000,remainSeconds:19775441,maxDevices:2,maxAutoAcc:2},
  devices:[
-  mockDevice('sw','Switch',10,['斯普拉遁 涂击队','马力欧卡丁车 8 豪华版','集合啦！动物森友会','任天堂明星大乱斗'],'sw-0-0',true,{platform:'switch',detectedPlatform:'switch',accDuration:4325,hasDuration:true,autoAcc:true,favorite:true,gameMeta:{'斯普拉遁 涂击队':{letter:'S',hot:98,search:'splatoon;splt;spu'},'马力欧卡丁车 8 豪华版':{letter:'M',hot:90,search:'mario kart 8;mk8;maliou'},'集合啦！动物森友会':{letter:'J',hot:85,search:'animal crossing;acnh;dongsen'},'任天堂明星大乱斗':{letter:'R',hot:80,search:'smash bros;ssbu;daluandou'}},accDetail:{nodeId:'jp-tyo-01',lineId:'line-ec-tyo',nodeName:'日本东京01',lineName:'华东-东京专线',scoreName:'最优',rtt:42,loss:0,natType:'A',deviceToRouter:2,routerToAcc:18,accToGame:22}}),
+  mockDevice('sw','Switch',10,['斯普拉遁 涂击队','马力欧卡丁车 8 豪华版','集合啦！动物森友会','任天堂明星大乱斗'],'sw-0-0',true,{platform:'switch',detectedPlatform:'switch',accDuration:4325,hasDuration:true,autoAcc:true,favorite:true,gameMeta:{'斯普拉遁 涂击队':{letter:'S',hot:98,useCount:5,lastUsed:1797516000,search:'splatoon;splt;spu'},'马力欧卡丁车 8 豪华版':{letter:'M',hot:90,useCount:3,lastUsed:1797515000,search:'mario kart 8;mk8;maliou'},'集合啦！动物森友会':{letter:'J',hot:85,useCount:1,lastUsed:1797514000,search:'animal crossing;acnh;dongsen'},'任天堂明星大乱斗':{letter:'R',hot:80,search:'smash bros;ssbu;daluandou'}},accDetail:{nodeId:'jp-tyo-01',lineId:'line-ec-tyo',nodeName:'日本东京01',lineName:'华东-东京专线',scoreName:'最优',rtt:42,loss:0,natType:'A',deviceToRouter:2,routerToAcc:18,accToGame:22}}),
   mockDevice('ps','PlayStation 5',11,['怪物猎人 荒野','街头霸王 6','艾尔登法环'],'',true,{platform:'ps5',detectedPlatform:'ps5'}),
   mockDevice('xb','Xbox Series X',12,['极限竞速 地平线 5','光环 无限'],'',true,{platform:'xboxx',detectedPlatform:'xboxx'}),
   mockDevice('deck','Steam Deck',13,['星露谷物语'], '',false,{platform:'steam_deck',detectedPlatform:'steam_deck'})
@@ -70,6 +70,16 @@ exchange=async command=>{
   if(command.action==='start'&&demo.devices.filter(x=>x.active).length>=demo.limit)throw Error('已达加速上限')
   if(command.action!=='stop'&&(!d.online||!d.routes.some(r=>r.id===command.route)))throw Error('设备或区服不可用')
   d.active=command.route
+  if(command.action!=='stop'){
+   const picked=d.routes.find(r=>r.id===command.route)
+   if(picked){
+    d.gameMeta=d.gameMeta||{}
+    const cur=d.gameMeta[picked.game]||{}
+    cur.useCount=(cur.useCount||0)+1
+    cur.lastUsed=Math.floor(Date.now()/1000)
+    d.gameMeta[picked.game]=cur
+   }
+  }
   d.accDuration=command.action==='stop'?0:1
   d.revision=String(Number(d.revision)+1)
  }

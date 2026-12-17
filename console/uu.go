@@ -47,12 +47,18 @@ func uuIsAuthExpiredStatus(status string) bool {
 		s == "unauthorized" || s == "need_login" || s == "not_login"
 }
 
+type uuGameUsage struct {
+	Count    int   `json:"count"`
+	LastUsed int64 `json:"last_used,omitempty"`
+}
+
 type uuAccountConfig struct {
-	UUSessID    string                       `json:"uu_sess_id"`
-	DeviceID    string                       `json:"device_id,omitempty"`
-	RouterSN    string                       `json:"router_sn,omitempty"`
-	Pinned      map[string][]string          `json:"pinned,omitempty"`
-	DeviceTypes map[string]map[string]string `json:"device_types,omitempty"`
+	UUSessID    string                            `json:"uu_sess_id"`
+	DeviceID    string                            `json:"device_id,omitempty"`
+	RouterSN    string                            `json:"router_sn,omitempty"`
+	Pinned      map[string][]string               `json:"pinned,omitempty"`
+	DeviceTypes map[string]map[string]string      `json:"device_types,omitempty"`
+	GameUsage   map[string]map[string]uuGameUsage `json:"game_usage,omitempty"`
 }
 
 type uuRouterInfo struct {
@@ -73,6 +79,11 @@ type uuCatalogCache struct {
 	fetchedAt  time.Time
 }
 
+type uuRecentCache struct {
+	games     []string
+	fetchedAt time.Time
+}
+
 type uuController struct {
 	baseURL    string
 	configPath string
@@ -88,6 +99,8 @@ type uuController struct {
 	routers         []uuRouterInfo
 	sess            string
 	catalog         map[string]uuCatalogCache
+	recent          map[string]uuRecentCache
+	lastObserved    map[string]string
 	pendingDeviceID string
 	pendingSessID   string
 	pendingMobile   string
@@ -103,8 +116,10 @@ func newUUController() *uuController {
 			_, mac := address("br-lan")
 			return mac
 		},
-		lanOnline: probeLANOnline,
-		catalog:   make(map[string]uuCatalogCache),
+		lanOnline:    probeLANOnline,
+		catalog:      make(map[string]uuCatalogCache),
+		recent:       make(map[string]uuRecentCache),
+		lastObserved: make(map[string]string),
 	}
 }
 
@@ -158,6 +173,26 @@ func (u *uuController) saveConfigLocked(cfg uuAccountConfig, clearCfg bool) erro
 	u.routers = nil
 	u.sess = ""
 	clear(u.catalog)
+	clear(u.recent)
+	clear(u.lastObserved)
+	return nil
+}
+
+func (u *uuController) writeConfigKeepSessionLocked(cfg uuAccountConfig) error {
+	if err := os.MkdirAll(filepath.Dir(u.configPath), 0755); err != nil {
+		return errors.New("无法创建配置目录")
+	}
+	raw, _ := json.MarshalIndent(cfg, "", "  ")
+	tmp := u.configPath + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0600); err != nil {
+		return errors.New("保存配置失败")
+	}
+	if err := os.Rename(tmp, u.configPath); err != nil {
+		os.Remove(tmp)
+		return errors.New("保存配置失败")
+	}
+	u.cfg = cfg
+	u.loaded = true
 	return nil
 }
 
@@ -852,6 +887,70 @@ func (u *uuController) effectivePlatformLocked(deviceID, detected string) string
 		}
 	}
 	return strings.TrimSpace(detected)
+}
+
+func (u *uuController) usageScopeKeyLocked(deviceID string) string {
+	scope := u.routerSN
+	if scope == "" {
+		scope = "_default"
+	}
+	return scope + "|" + deviceID
+}
+
+func (u *uuController) recordGameUsageLocked(deviceID, gameName string) {
+	gameName = strings.TrimSpace(gameName)
+	if deviceID == "" || gameName == "" {
+		return
+	}
+	scopeKey := u.usageScopeKeyLocked(deviceID)
+	nextUsage := make(map[string]map[string]uuGameUsage, len(u.cfg.GameUsage)+1)
+	for k, m := range u.cfg.GameUsage {
+		cp := make(map[string]uuGameUsage, len(m))
+		for gk, gv := range m {
+			cp[gk] = gv
+		}
+		nextUsage[k] = cp
+	}
+	if nextUsage[scopeKey] == nil {
+		nextUsage[scopeKey] = make(map[string]uuGameUsage)
+	}
+	cur := nextUsage[scopeKey][gameName]
+	cur.Count++
+	cur.LastUsed = time.Now().Unix()
+	nextUsage[scopeKey][gameName] = cur
+	cfg := u.cfg
+	cfg.GameUsage = nextUsage
+	_ = u.writeConfigKeepSessionLocked(cfg)
+}
+
+func (u *uuController) fetchRecentGamesLocked(ctx context.Context, platform string) []string {
+	if platform == "" {
+		return nil
+	}
+	cacheKey := u.routerSN + "|" + platform
+	if c, ok := u.recent[cacheKey]; ok && time.Since(c.fetchedAt) < 5*time.Minute {
+		return c.games
+	}
+	var resp struct {
+		Status   string `json:"status"`
+		GameList []struct {
+			GameName string `json:"game_name"`
+		} `json:"gamelist"`
+	}
+	if err := u.doJSON(ctx, http.MethodGet, "/api/recent-acc-gamelist?device_type="+url.QueryEscape(platform), nil, u.cfg.UUSessID, u.sess, &resp); err != nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	out := make([]string, 0, len(resp.GameList))
+	for _, g := range resp.GameList {
+		name := strings.TrimSpace(g.GameName)
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	u.recent[cacheKey] = uuRecentCache{games: out, fetchedAt: time.Now()}
+	return out
 }
 
 func (u *uuController) findDeviceLocked(ctx context.Context, deviceID string) (*uuDeviceInfo, bool, error) {
@@ -2020,11 +2119,64 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 					routes = cat.routes
 				}
 				if len(cat.meta) > 0 {
-					gameMeta = cat.meta
+					gameMeta = make(map[string]gameInfo, len(cat.meta))
+					for k, v := range cat.meta {
+						gameMeta[k] = v
+					}
 				}
 			} else {
 				failedPlatforms[effPlatform] = true
 				routesError = true
+			}
+		}
+
+		// Observe active game changes (including starts from mobile App) for frequency tracking.
+		obsKey := u.usageScopeKeyLocked(key)
+		activeGameName := ""
+		if active != "" {
+			if activeRoute != nil && activeRoute.Game != "" {
+				activeGameName = activeRoute.Game
+			} else {
+				for _, rt := range routes {
+					if rt.ID == active {
+						activeGameName = rt.Game
+						break
+					}
+				}
+			}
+			if activeGameName != "" && u.lastObserved[obsKey] != active {
+				u.lastObserved[obsKey] = active
+				u.recordGameUsageLocked(key, activeGameName)
+			}
+		} else {
+			delete(u.lastObserved, obsKey)
+		}
+
+		// Merge persisted usage frequency + NetEase cloud recent games into per-device gameMeta.
+		usageMap := u.cfg.GameUsage[obsKey]
+		recentGames := u.fetchRecentGamesLocked(ctx, effPlatform)
+		if len(usageMap) > 0 || len(recentGames) > 0 {
+			if gameMeta == nil {
+				gameMeta = make(map[string]gameInfo)
+			}
+			for gName, rec := range usageMap {
+				if rec.Count <= 0 {
+					continue
+				}
+				info := gameMeta[gName]
+				info.UseCount = rec.Count
+				info.LastUsed = rec.LastUsed
+				gameMeta[gName] = info
+			}
+			for idx, gName := range recentGames {
+				info := gameMeta[gName]
+				if info.UseCount == 0 {
+					info.UseCount = 1
+				}
+				if info.LastUsed == 0 {
+					info.LastUsed = int64(len(recentGames) - idx)
+				}
+				gameMeta[gName] = info
 			}
 		}
 
@@ -2211,7 +2363,9 @@ func (u *uuController) Apply(ctx context.Context, cmd gameCommand) error {
 	}
 
 	var setting map[string]any
+	appliedGameName := ""
 	if isArea {
+		appliedGameName = "全区服加速"
 		setting = map[string]any{
 			"acc_mode":  "area",
 			"area_name": strings.TrimSpace(parts[1]),
@@ -2224,6 +2378,12 @@ func (u *uuController) Apply(ctx context.Context, cmd gameCommand) error {
 		cat, err := u.fetchCatalogLocked(ctx, effPlatform)
 		if err != nil {
 			return err
+		}
+		for _, rt := range cat.routes {
+			if rt.ID == cmd.Route {
+				appliedGameName = rt.Game
+				break
+			}
 		}
 		setting = map[string]any{
 			"acc_mode":    "game",
@@ -2265,6 +2425,12 @@ func (u *uuController) Apply(ctx context.Context, cmd gameCommand) error {
 			return err
 		}
 		if accRes.Status == "ok" {
+			if appliedGameName != "" {
+				obsKey := u.usageScopeKeyLocked(cmd.Device)
+				u.lastObserved[obsKey] = cmd.Route
+				u.recordGameUsageLocked(cmd.Device, appliedGameName)
+			}
+			delete(u.recent, u.routerSN+"|"+u.effectivePlatformLocked(cmd.Device, targetInfo.Type))
 			return nil
 		}
 		if accRes.Status != "stopping" {

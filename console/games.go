@@ -42,10 +42,12 @@ type gameAccNode struct {
 }
 
 type gameInfo struct {
-	Icon   string `json:"icon,omitempty"`
-	Letter string `json:"letter,omitempty"`
-	Hot    int    `json:"hot,omitempty"`
-	Search string `json:"search,omitempty"`
+	Icon     string `json:"icon,omitempty"`
+	Letter   string `json:"letter,omitempty"`
+	Hot      int    `json:"hot,omitempty"`
+	Search   string `json:"search,omitempty"`
+	UseCount int    `json:"useCount,omitempty"`
+	LastUsed int64  `json:"lastUsed,omitempty"`
 }
 
 type gameDevice struct {

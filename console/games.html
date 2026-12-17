@@ -317,6 +317,7 @@ article.stage{padding:clamp(16px,2.2vw,22px)}
 .g-tag{font-size:11px;padding:1px 7px;border-radius:99px;flex-shrink:0;font-weight:600}
 .g-tag.picked{background:var(--primary);color:var(--primary-fg)}
 .g-tag.live{background:var(--success-soft);color:var(--success-accent)}
+.g-tag.freq{background:var(--secondary);color:var(--muted);font-family:var(--font-mono)}
 .list-empty{grid-column:1/-1;padding:20px 14px;text-align:center;color:var(--muted);font-size:13px}
 
 /* Region & Server Choice Chips */
@@ -752,6 +753,7 @@ function gameMatchesQuery(d,name,q){
 function gameMatchesFilter(d,name,q){
  if(q)return gameMatchesQuery(d,name,q)
  if(!letterFilter)return true
+ if(letterFilter==='FREQ')return Number(gameMetaOf(d,name)?.useCount||0)>0
  if(letterFilter==='HOT')return Number(gameMetaOf(d,name)?.hot||0)>0
  return gameLetter(d,name)===letterFilter
 }
@@ -1032,19 +1034,23 @@ function select(d){
 }
 function renderLetterBar(allNames){
  const bar=el('letterBar')
+ const freqCount=allNames.filter(n=>Number(gameMetaOf(device,n)?.useCount||0)>0).length
  const hasHot=allNames.some(n=>Number(gameMetaOf(device,n)?.hot||0)>0)
- if((allNames.length<=12&&!hasHot)||el('search').value.trim()){
+ if((allNames.length<=12&&!hasHot&&!freqCount)||el('search').value.trim()){
   bar.hidden=true
   bar.replaceChildren()
   return
  }
  const seen=new Set(allNames.map(n=>gameLetter(device,n)))
  const letters=[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ','中文','#'].filter(k=>seen.has(k))
- if(!hasHot&&letters.length<=1){bar.hidden=true;bar.replaceChildren();return}
- if(letterFilter&&letterFilter!=='HOT'&&!seen.has(letterFilter))letterFilter=''
+ if(!hasHot&&!freqCount&&letters.length<=1){bar.hidden=true;bar.replaceChildren();return}
+ if(letterFilter&&letterFilter!=='HOT'&&letterFilter!=='FREQ'&&!seen.has(letterFilter))letterFilter=''
  if(letterFilter==='HOT'&&!hasHot)letterFilter=''
  bar.hidden=false
- const items=[control('全部',!letterFilter,()=>{letterFilter='';games()})]
+ const items=[
+  control(freqCount?'常用 ('+freqCount+')':'常用',letterFilter==='FREQ',()=>{letterFilter='FREQ';games()}),
+  control('全部',!letterFilter,()=>{letterFilter='';games()})
+ ]
  if(hasHot)items.push(control('热门',letterFilter==='HOT',()=>{letterFilter='HOT';games()}))
  if(allNames.length>12){
   for(const k of letters)items.push(control(k,letterFilter===k,()=>{letterFilter=k;games()}))
@@ -1059,7 +1065,12 @@ function games(){
  el('clearSearch').hidden=!rawQ
  renderLetterBar(allNames)
  let names=allNames.filter(s=>gameMatchesFilter(device,s,q))
- if(!q&&letterFilter==='HOT'){
+ if(!q&&letterFilter==='FREQ'){
+  names=[...names].sort((a,b)=>{
+   const ma=gameMetaOf(device,a),mb=gameMetaOf(device,b)
+   return (Number(mb?.useCount||0)-Number(ma?.useCount||0))||(Number(mb?.lastUsed||0)-Number(ma?.lastUsed||0))||a.localeCompare(b,'zh-CN')
+  })
+ }else if(!q&&letterFilter==='HOT'){
   names=[...names].sort((a,b)=>(Number(gameMetaOf(device,b)?.hot||0)-Number(gameMetaOf(device,a)?.hot||0))||a.localeCompare(b,'zh-CN'))
  }
  const curGame=current(device)?.game||''
@@ -1090,10 +1101,16 @@ function games(){
   label.textContent=name
   left.append(ico,label)
   b.append(left)
+  const useCount=Number(gameMetaOf(device,name)?.useCount||0)
   if(chosen||name===curGame){
    const mark=document.createElement('span')
    mark.className='g-tag '+(chosen?'picked':'live')
    mark.textContent=chosen?'已选择':'当前'
+   b.append(mark)
+  }else if(letterFilter==='FREQ'&&useCount>0){
+   const mark=document.createElement('span')
+   mark.className='g-tag freq'
+   mark.textContent=useCount+'次'
    b.append(mark)
   }
   return b
@@ -1101,7 +1118,7 @@ function games(){
  if(!names.length){
   const emptyDiv=document.createElement('div')
   emptyDiv.className='list-empty'
-  emptyDiv.textContent=listRoutes.length?'没有匹配的游戏':device.routesError?'游戏列表加载失败，请刷新重试':'此主机暂无游戏列表'
+  emptyDiv.textContent=!q&&letterFilter==='FREQ'?'暂无常用游戏，加速过的游戏会按使用频率自动出现在这里':listRoutes.length?'没有匹配的游戏':device.routesError?'游戏列表加载失败，请刷新重试':'此主机暂无游戏列表'
   list.replaceChildren(emptyDiv)
  }
  regions()

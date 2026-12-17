@@ -1141,3 +1141,134 @@ func TestUUAuthExpiredReturnsNeedsAuth(t *testing.T) {
 		t.Fatalf("expected NeedsAuth=true, got %+v", st)
 	}
 }
+
+func TestUUGameUsageFrequencyAndRecentList(t *testing.T) {
+	activeGameID, activeZoneID, activeServerID := "", "", ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/routers/":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "routers": []map[string]any{{"sn": "aa:bb:cc:dd:ee:ff.test", "type": "openwrt", "active": true}}})
+		case "/api/sess":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "sess": "s-freq"})
+		case "/api/login-uu-sess", "/api/status", "/api/devicesetting/all-devices", "/api/stop-acc", "/api/acc":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/userinfo":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "vip": "yes", "max_devices": 2})
+		case "/api/devices/":
+			acced := activeGameID != ""
+			accStatus := "not_acc"
+			if acced {
+				accStatus = "acced"
+			}
+			ds := map[string]any{}
+			if acced {
+				ds["switch-aa:00:00:00:00:01"] = map[string]any{
+					"acc_mode": "game", "game_id": activeGameID, "zone_id": activeZoneID, "server_id": activeServerID,
+				}
+			}
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok", "online": true,
+				"devices": []map[string]any{{
+					"acc_status": accStatus, "name": "Switch",
+					"deviceinfo": map[string]any{"acced": acced, "ip": "192.168.0.158", "mac": "aa:00:00:00:00:01", "type": "switch"},
+				}},
+				"game_mode_setting": map[string]any{"device_setting": ds},
+			})
+		case "/api/areas/":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "areas": []map[string]any{}})
+		case "/api/gamelist":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"gamelist": map[string]any{"switch": map[string]any{
+					"M": []map[string]any{{"game_id": "g1", "game_name": "马力欧卡丁车"}},
+					"S": []map[string]any{{"game_id": "g2", "game_name": "斯普拉遁"}},
+				}},
+				"zonelist": map[string]any{
+					"g1": []map[string]any{{"zone_id": "z1", "zone_name": "日本"}},
+					"g2": []map[string]any{{"zone_id": "z2", "zone_name": "日本"}},
+				},
+				"serverlist": map[string]any{
+					"z1": []map[string]any{{"server_id": "s1", "server_name": "东京"}},
+					"z2": []map[string]any{{"server_id": "s2", "server_name": "东京"}},
+				},
+			})
+		case "/api/recent-acc-gamelist":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status":   "ok",
+				"gamelist": []map[string]any{{"game_name": "斯普拉遁"}},
+			})
+		case "/api/acc-mode-setting":
+			var body struct {
+				GameModeSetting []struct {
+					GameID   string `json:"game_id"`
+					ZoneID   string `json:"zone_id"`
+					ServerID string `json:"server_id"`
+				} `json:"game_mode_setting"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			if len(body.GameModeSetting) == 1 {
+				activeGameID = body.GameModeSetting[0].GameID
+				activeZoneID = body.GameModeSetting[0].ZoneID
+				activeServerID = body.GameModeSetting[0].ServerID
+			}
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "uu-account.json")
+	makeCtrl := func() auth {
+		u := newUUController()
+		u.baseURL = srv.URL
+		u.configPath = cfgPath
+		u.lanMAC = func() string { return "aa:bb:cc:dd:ee:ff" }
+		u.lanOnline = func(_ context.Context, _ []uuDeviceInfo) (map[string]bool, bool) {
+			return map[string]bool{"switch-aa:00:00:00:00:01": true}, true
+		}
+		return auth{controller: u}
+	}
+
+	a := makeCtrl()
+	rec := httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"sessId":"1234567890abcdef"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("configure failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var st gameState
+	json.Unmarshal(rec.Body.Bytes(), &st)
+	// Cloud recent game "斯普拉遁" seeded with useCount=1
+	if st.Devices[0].GameMeta["斯普拉遁"].UseCount != 1 {
+		t.Fatalf("expected cloud recent useCount=1, got %+v", st.Devices[0].GameMeta["斯普拉遁"])
+	}
+
+	// Start 马力欧卡丁车, switch to 斯普拉遁, switch back to 马力欧卡丁车 -> 马力欧卡丁车 useCount=2
+	for _, step := range []struct{ action, route string }{
+		{"start", "g1|z1|s1"},
+		{"switch", "g2|z2|s2"},
+		{"switch", "g1|z1|s1"},
+	} {
+		cmdBody, _ := json.Marshal(gameCommand{Device: st.Devices[0].ID, Revision: st.Devices[0].Revision, Action: step.action, Route: step.route})
+		rec = httptest.NewRecorder()
+		a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-control", strings.NewReader(string(cmdBody))))
+		if rec.Code != 200 {
+			t.Fatalf("%s %s failed: %d %s", step.action, step.route, rec.Code, rec.Body.String())
+		}
+		st = gameState{}
+		json.Unmarshal(rec.Body.Bytes(), &st)
+	}
+
+	// Reload fresh controller to verify persistence across restarts
+	a2 := makeCtrl()
+	rec = httptest.NewRecorder()
+	a2.manage(t.Context(), rec, httptest.NewRequest(http.MethodGet, "/game-control", nil))
+	if rec.Code != 200 {
+		t.Fatalf("reload failed: %d %s", rec.Code, rec.Body.String())
+	}
+	st2 := gameState{}
+	json.Unmarshal(rec.Body.Bytes(), &st2)
+	if st2.Devices[0].GameMeta["马力欧卡丁车"].UseCount < 2 || st2.Devices[0].GameMeta["斯普拉遁"].UseCount < 1 {
+		t.Fatalf("expected persisted frequency counts, got %+v", st2.Devices[0].GameMeta)
+	}
+}
