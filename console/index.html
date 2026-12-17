@@ -190,7 +190,7 @@ html[data-rail="collapsed"] .rail-status{justify-content:center;padding:6px 0}
 .pill.ok{background:var(--success-soft);border-color:transparent;color:var(--success-accent)}
 .pill.warn{background:var(--warning-soft);border-color:transparent;color:var(--warning-accent)}
 .pill.primary{background:var(--primary-soft);border-color:transparent;color:var(--primary-accent)}
-.content{width:100%;max-width:1060px;margin:0 auto;padding:22px 24px 36px;display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.content{width:100%;max-width:1600px;margin:0 auto;padding:22px 28px 36px;display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
 .content>*{min-width:0}
 
 /* Banners */
@@ -271,6 +271,10 @@ fieldset h3{font-size:14.5px;margin-bottom:4px}
 /* Mobile Bottom Nav */
 .mobile-nav{display:none}
 .mobile-only{display:none}
+@media(min-width:1400px){
+ .dev-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+ .empty-note{grid-column:1/-1}
+}
 @media(max-width:880px){
  .mobile-only{display:inline-flex}
  .rail{display:none}
