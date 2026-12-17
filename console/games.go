@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -50,25 +51,33 @@ type gameInfo struct {
 	LastUsed int64  `json:"lastUsed,omitempty"`
 }
 
+type gameUsage struct {
+	UseCount int   `json:"useCount,omitempty"`
+	LastUsed int64 `json:"lastUsed,omitempty"`
+}
+
 type gameDevice struct {
-	ID               string              `json:"id"`
-	Name             string              `json:"name"`
-	IP               string              `json:"ip"`
-	Platform         string              `json:"platform,omitempty"`
-	DetectedPlatform string              `json:"detectedPlatform,omitempty"`
-	Online           bool                `json:"online"`
-	OnlineUnknown    bool                `json:"onlineUnknown,omitempty"`
-	Active           string              `json:"active"` // empty only when idle
-	ActiveRoute      *gameRoute          `json:"activeRoute,omitempty"`
-	AccDetail        *gameAccDetail      `json:"accDetail,omitempty"`
-	AccDuration      int64               `json:"accDuration"`
-	HasDuration      bool                `json:"hasDuration,omitempty"`
-	AutoAcc          bool                `json:"autoAcc,omitempty"`
-	Favorite         bool                `json:"favorite,omitempty"`
-	RoutesError      bool                `json:"routesError,omitempty"`
-	Revision         string              `json:"revision"`
-	Routes           []gameRoute         `json:"routes"`
-	GameMeta         map[string]gameInfo `json:"gameMeta,omitempty"`
+	ID               string               `json:"id"`
+	Name             string               `json:"name"`
+	IP               string               `json:"ip"`
+	Platform         string               `json:"platform,omitempty"`
+	DetectedPlatform string               `json:"detectedPlatform,omitempty"`
+	Online           bool                 `json:"online"`
+	OnlineUnknown    bool                 `json:"onlineUnknown,omitempty"`
+	Active           string               `json:"active"` // empty only when idle
+	ActiveRoute      *gameRoute           `json:"activeRoute,omitempty"`
+	AccDetail        *gameAccDetail       `json:"accDetail,omitempty"`
+	AccDuration      int64                `json:"accDuration"`
+	HasDuration      bool                 `json:"hasDuration,omitempty"`
+	AutoAcc          bool                 `json:"autoAcc,omitempty"`
+	Favorite         bool                 `json:"favorite,omitempty"`
+	RoutesError      bool                 `json:"routesError,omitempty"`
+	Revision         string               `json:"revision"`
+	CatalogVersion   string               `json:"catalogVersion,omitempty"`
+	CatalogUnchanged bool                 `json:"catalogUnchanged,omitempty"`
+	GameUsage        map[string]gameUsage `json:"gameUsage,omitempty"`
+	Routes           []gameRoute          `json:"routes"`
+	GameMeta         map[string]gameInfo  `json:"gameMeta,omitempty"`
 }
 
 type gameRouter struct {
@@ -147,6 +156,61 @@ type gameAccountStore interface {
 type gameController interface {
 	State(context.Context) (gameState, error)
 	Apply(context.Context, gameCommand) error
+}
+
+// gameStateRefresher is optionally implemented by controllers that cache
+// semi-static upstream metadata and allow explicit cache bypass on manual refresh.
+type gameStateRefresher interface {
+	StateWithRefresh(ctx context.Context, forceRefresh bool) (gameState, error)
+}
+
+func parseCatalogVersions(values []string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	have := make(map[string]string, len(values))
+	for _, entry := range values {
+		idx := strings.LastIndex(entry, "=")
+		if idx <= 0 || idx >= len(entry)-1 {
+			continue
+		}
+		devID := entry[:idx]
+		ver := entry[idx+1:]
+		if devID != "" && ver != "" {
+			have[devID] = ver
+		}
+	}
+	return have
+}
+
+func applyLiteCatalogFilter(state gameState, have map[string]string) gameState {
+	if len(have) == 0 || len(state.Devices) == 0 {
+		return state
+	}
+	devs := make([]gameDevice, len(state.Devices))
+	copy(devs, state.Devices)
+	for i := range devs {
+		d := &devs[i]
+		if d.CatalogVersion == "" || d.RoutesError || have[d.ID] != d.CatalogVersion {
+			continue
+		}
+		if len(d.GameMeta) > 0 {
+			usage := make(map[string]gameUsage)
+			for gName, info := range d.GameMeta {
+				if info.UseCount > 0 || info.LastUsed > 0 {
+					usage[gName] = gameUsage{UseCount: info.UseCount, LastUsed: info.LastUsed}
+				}
+			}
+			if len(usage) > 0 {
+				d.GameUsage = usage
+			}
+		}
+		d.CatalogUnchanged = true
+		d.Routes = []gameRoute{}
+		d.GameMeta = nil
+	}
+	state.Devices = devs
+	return state
 }
 
 //go:embed games.html
@@ -396,7 +460,20 @@ func (a *auth) games(ctx context.Context, w http.ResponseWriter, r *http.Request
 		http.Error(w, "操作不支持", 405)
 		return
 	}
-	state, err := a.controller.State(ctx)
+	forceRefresh := r.Method == http.MethodGet && r.URL.Query().Get("refresh") == "1"
+	var (
+		state gameState
+		err   error
+	)
+	if forceRefresh {
+		if ref, ok := a.controller.(gameStateRefresher); ok {
+			state, err = ref.StateWithRefresh(ctx, true)
+		} else {
+			state, err = a.controller.State(ctx)
+		}
+	} else {
+		state, err = a.controller.State(ctx)
+	}
 	if err != nil {
 		http.Error(w, "无法读取主机状态", 502)
 		return
@@ -422,6 +499,8 @@ func (a *auth) games(ctx context.Context, w http.ResponseWriter, r *http.Request
 			http.Error(w, "尚未确认状态变化，请稍后刷新", 502)
 			return
 		}
+	} else if r.URL.Query().Get("lite") == "1" {
+		state = applyLiteCatalogFilter(state, parseCatalogVersions(r.URL.Query()["have"]))
 	}
 	sendJSON(w, state)
 }

@@ -846,7 +846,7 @@ function selectPane(key,updateHash=true){
  if(updateHash&&location.hash!=='#'+key){
   try{history.replaceState(null,'','#'+key)}catch{}
  }
- if(key==='home')sample()
+ if(key==='home'){sample();clients().catch(()=>{})}
  if(key==='net'&&!netLoaded)loadNetwork().catch(e=>message(e.message))
  if(key==='clients')clients().catch(e=>message(e.message))
 }
@@ -1013,7 +1013,7 @@ async function refresh(){
   selectPane(paneFromHash(),false)
  }
  if(!last)setTimeout(sample,50)
- await clients()
+ if(selected==='home'||selected==='clients')await clients()
  el('updated').textContent='更新于 '+new Date().toLocaleTimeString()
 }
 async function run(path,data){
@@ -1048,6 +1048,7 @@ el('restart').onclick=()=>{if(confirm('重启会中断正在进行的加速，�
 el('update').onclick=()=>{if(confirm('有新版时将更新并重启 UU 插件，继续吗？'))run('update',{})}
 run()
 setInterval(sample,2000)
-setInterval(()=>{if(!el('dashboard').hidden)run()},5000)
+setInterval(()=>{if(!el('dashboard').hidden&&!document.hidden)run()},5000)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!el('dashboard').hidden){run();sample()}})
 </script>
 </html>

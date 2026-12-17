@@ -719,12 +719,23 @@ el('railToggle').onclick=()=>{
 syncRailButton()
 
 let model,device,route,selectedId=null,selectedName='',busy=false,stale=true,syncFailed=false,favOnly=false,lastSyncMs=0,noteKind='',letterFilter=''
-let epoch=0,syncTimer=0,pollController=null,pollInFlight=false,nodeListCache=[]
+let epoch=0,syncTimer=0,pollController=null,pollInFlight=false,nodeListCache=[],lastGameListKey=''
 const choices=new Map()
+const catalogCache=new Map()
 const PLATFORM_LABELS={switch:'Switch',switch2:'Switch 2',switch_cn:'国行 Switch',ps5:'PS5',ps4:'PS4',xbox:'Xbox One',xboxx:'Xbox X',xboxs:'Xbox S',steam_deck:'Steam Deck',pc:'PC',windows:'Windows'}
-async function exchange(command,signal){
+async function exchange(command,signal,mode=''){
+ let url='/game-control'
+ if(!command&&mode==='refresh'){
+  url='/game-control?refresh=1'
+ }else if(!command&&mode==='lite'){
+  const params=new URLSearchParams({lite:'1'})
+  for(const d of allDevices()){
+   if(d.catalogVersion&&catalogCache.has(d.catalogVersion))params.append('have',d.id+'='+d.catalogVersion)
+  }
+  url='/game-control?'+params.toString()
+ }
  const opts=command?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command),signal}:{cache:'no-store',signal}
- const response=await fetch('/game-control',opts)
+ const response=await fetch(url,opts)
  if(response.status===401){location.href='/?next=/games';throw Error('会话已过期，正在前往登录页…')}
  if(!response.ok)throw Error((await response.text()).trim()||'连接失败，请刷新')
  return response.json()
@@ -1012,9 +1023,15 @@ function render(){
  el('current').classList.toggle('is-active',Boolean(device.active))
  const curIcon=el('curIcon')
  if(active?.game){
-  buildGameIcon(curIcon,active.game,gameMetaOf(device,active.game)?.icon||'')
+  const iconUrl=gameMetaOf(device,active.game)?.icon||''
+  const iconKey=active.game+'|'+iconUrl
+  if(curIcon.dataset.iconKey!==iconKey){
+   curIcon.dataset.iconKey=iconKey
+   buildGameIcon(curIcon,active.game,iconUrl)
+  }
   curIcon.hidden=false
  }else{
+  delete curIcon.dataset.iconKey
   curIcon.hidden=true
   curIcon.replaceChildren()
  }
@@ -1073,9 +1090,17 @@ function renderLetterBar(allNames){
 }
 function games(){
  const listRoutes=deviceRoutes(device)
- const allNames=[...new Set(listRoutes.map(r=>r.game))]
  const rawQ=el('search').value
  const q=rawQ.trim().toLowerCase()
+ const curGame=current(device)?.game||''
+ const list=el('list')
+ const listKey=[device?.id||'',device?.catalogVersion||String(listRoutes.length),device?.routesError?'1':'0',rawQ,letterFilter,route?.game||'',curGame,device?._usageSig||''].join('\x1f')
+ if(listKey===lastGameListKey&&list.childElementCount>0){
+  regions()
+  return
+ }
+ lastGameListKey=listKey
+ const allNames=[...new Set(listRoutes.map(r=>r.game))]
  el('clearSearch').hidden=!rawQ
  renderLetterBar(allNames)
  let names=allNames.filter(s=>gameMatchesFilter(device,s,q))
@@ -1087,11 +1112,9 @@ function games(){
  }else if(!q&&letterFilter==='HOT'){
   names=[...names].sort((a,b)=>(Number(gameMetaOf(device,b)?.hot||0)-Number(gameMetaOf(device,a)?.hot||0))||a.localeCompare(b,'zh-CN'))
  }
- const curGame=current(device)?.game||''
  const jumpBtn=el('jumpActiveBtn')
  jumpBtn.hidden=!curGame||!allNames.includes(curGame)||(route?.game===curGame&&!q&&!letterFilter)
  el('gameCount').textContent=allNames.length?(names.length===allNames.length?'共 '+allNames.length+' 款':'匹配 '+names.length+' / '+allNames.length+' 款'):''
- const list=el('list')
  list.replaceChildren(...names.map(name=>{
   const chosen=name===route?.game
   const b=control('',chosen,()=>{
@@ -1140,6 +1163,9 @@ function games(){
 function renderOptionControl(id,chipsId,items,value,onPick){
  const sel=el(id)
  const chips=el(chipsId)
+ const optKey=(value||'')+'|'+items.map(([l,v])=>l+'\x1e'+v).join('\x1f')
+ if(chips.dataset.optKey===optKey&&sel.options.length===items.length)return
+ chips.dataset.optKey=optKey
  sel.replaceChildren(...items.map(([label,v])=>new Option(label,v)))
  if(items.length)sel.value=value
  sel.disabled=!items.length
@@ -1256,7 +1282,53 @@ el('jumpActiveBtn').onclick=()=>{
 }
 el('region').onchange=onRegionChange
 el('server').onchange=onServerChange
+function usageSignature(meta){
+ if(!meta)return ''
+ const parts=[]
+ for(const [k,v] of Object.entries(meta)){
+  const c=Number(v?.useCount||0),t=Number(v?.lastUsed||0)
+  if(c>0||t>0)parts.push(k+':'+c+':'+t)
+ }
+ parts.sort()
+ return parts.join('|')
+}
+function hydrateCatalogs(next){
+ if(!next||next.needsAuth){
+  catalogCache.clear()
+  lastGameListKey=''
+  return
+ }
+ const entries=Array.isArray(next.devices)?next.devices:[]
+ for(const d of entries){
+  if(d.catalogUnchanged&&d.catalogVersion&&catalogCache.has(d.catalogVersion)){
+   const cached=catalogCache.get(d.catalogVersion)
+   d.routes=cached.routes
+   const merged={}
+   for(const [k,v] of Object.entries(cached.baseMeta))merged[k]={...v}
+   if(d.gameUsage){
+    for(const [k,u] of Object.entries(d.gameUsage)){
+     merged[k]={...(merged[k]||{}),useCount:u.useCount||0,lastUsed:u.lastUsed||0}
+    }
+   }
+   d.gameMeta=merged
+   d._usageSig=usageSignature(d.gameUsage)
+  }else if(d.catalogVersion&&Array.isArray(d.routes)&&d.routes.length){
+   const baseMeta={}
+   if(d.gameMeta){
+    for(const [k,v] of Object.entries(d.gameMeta)){
+     const {useCount,lastUsed,...rest}=v
+     baseMeta[k]=rest
+    }
+   }
+   catalogCache.set(d.catalogVersion,{version:d.catalogVersion,routes:d.routes,baseMeta})
+   d._usageSig=usageSignature(d.gameMeta)
+  }else{
+   d._usageSig=usageSignature(d.gameMeta)
+  }
+ }
+}
 function applyState(next,{preserveUi=false,resetSelection=false}={}){
+ hydrateCatalogs(next)
  const prevRouter=model?.routerSn||''
  const nextRouter=next?.routerSn||''
  const routerChanged=Boolean(prevRouter&&nextRouter&&prevRouter!==nextRouter)
@@ -1335,7 +1407,7 @@ async function runSilentSync(myEpoch){
  const ctrl=typeof AbortController!=='undefined'?new AbortController():null
  pollController=ctrl
  try{
-  const next=await exchange(null,ctrl?.signal)
+  const next=await exchange(null,ctrl?.signal,'lite')
   if(myEpoch!==epoch||ctrl?.signal?.aborted)return
   applyState(next,{preserveUi:true})
  }catch(e){
@@ -1353,7 +1425,7 @@ async function runSilentSync(myEpoch){
   if(myEpoch===epoch&&model&&!model.needsAuth)scheduleSync()
  }
 }
-async function run(action){
+async function run(action,forceRefresh=false){
  if(busy||action&&stale)return
  if(action&&action!=='stop'&&!route)return
  const id=device?.id
@@ -1365,7 +1437,7 @@ async function run(action){
  buttons()
  note(action?'正在确认主机状态…':'')
  try{
-  const next=await exchange(command)
+  const next=await exchange(command,null,forceRefresh?'refresh':'')
   if(myEpoch!==epoch)return
   const entries=Array.isArray(next?.devices)?next.devices:[]
   const target=entries.find(d=>d.id===id)
@@ -1394,7 +1466,8 @@ async function run(action){
   }
  }
 }
-setInterval(updateDuration,1000)
+setInterval(()=>{if(!document.hidden)updateDuration()},1000)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)updateDuration()})
 let codeWait=0,codeTimer=0
 function updateCodeBtn(){
  const btn=el('sendCodeBtn')
@@ -1815,7 +1888,7 @@ el('pingNodeBtn').onclick=refreshLatency
 el('routerSelect').onchange=switchRouter
 el('tabAll').onclick=()=>{favOnly=false;render()}
 el('tabFav').onclick=()=>{favOnly=true;render()}
-el('reload').onclick=()=>run()
+el('reload').onclick=()=>run(null,true)
 el('apply').onclick=()=>run(device.active?'switch':'start')
 el('stop').onclick=()=>run('stop')
 run()

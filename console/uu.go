@@ -29,7 +29,12 @@ import (
 const (
 	uuDefaultBaseURL    = "https://router.uu.163.com"
 	uuAccountConfigPath = "/etc/uu-account.json"
-	uuCatalogTTL        = 30 * time.Minute
+	uuCatalogTTL        = 6 * time.Hour
+	uuUserInfoTTL       = 30 * time.Minute
+	uuAllDevicesTTL     = 10 * time.Minute
+	uuStatusTTL         = 2 * time.Minute
+	uuRecentTTL         = 15 * time.Minute
+	uuAccDetailTTL      = 30 * time.Second
 	uuAppSignKey        = "60c3ccbe5ad4748a579fa80fef7161a6"
 )
 
@@ -72,6 +77,7 @@ type uuRouterInfo struct {
 }
 
 type uuCatalogCache struct {
+	version    string
 	routes     []gameRoute
 	meta       map[string]gameInfo
 	zoneAuto   map[string]bool
@@ -81,6 +87,11 @@ type uuCatalogCache struct {
 
 type uuRecentCache struct {
 	games     []string
+	fetchedAt time.Time
+}
+
+type uuAccDetailCache struct {
+	detail    *gameAccDetail
 	fetchedAt time.Time
 }
 
@@ -100,7 +111,14 @@ type uuController struct {
 	sess            string
 	catalog         map[string]uuCatalogCache
 	recent          map[string]uuRecentCache
+	accDetails      map[string]uuAccDetailCache
 	lastObserved    map[string]string
+	cachedUser      uuUserInfoResp
+	userFetchedAt   time.Time
+	cachedStatus    uuStatusResp
+	statusFetchedAt time.Time
+	cachedAutoAcc   map[string]bool
+	allDevFetchedAt time.Time
 	pendingDeviceID string
 	pendingSessID   string
 	pendingMobile   string
@@ -119,6 +137,7 @@ func newUUController() *uuController {
 		lanOnline:    probeLANOnline,
 		catalog:      make(map[string]uuCatalogCache),
 		recent:       make(map[string]uuRecentCache),
+		accDetails:   make(map[string]uuAccDetailCache),
 		lastObserved: make(map[string]string),
 	}
 }
@@ -147,6 +166,20 @@ func (u *uuController) loadConfigLocked() error {
 	return nil
 }
 
+func (u *uuController) clearDynamicCachesLocked(clearUser bool) {
+	u.statusFetchedAt = time.Time{}
+	u.cachedStatus = uuStatusResp{}
+	u.allDevFetchedAt = time.Time{}
+	u.cachedAutoAcc = nil
+	clear(u.accDetails)
+	clear(u.recent)
+	clear(u.lastObserved)
+	if clearUser {
+		u.userFetchedAt = time.Time{}
+		u.cachedUser = uuUserInfoResp{}
+	}
+}
+
 func (u *uuController) saveConfigLocked(cfg uuAccountConfig, clearCfg bool) error {
 	if err := os.MkdirAll(filepath.Dir(u.configPath), 0755); err != nil {
 		return errors.New("无法创建配置目录")
@@ -173,8 +206,7 @@ func (u *uuController) saveConfigLocked(cfg uuAccountConfig, clearCfg bool) erro
 	u.routers = nil
 	u.sess = ""
 	clear(u.catalog)
-	clear(u.recent)
-	clear(u.lastObserved)
+	u.clearDynamicCachesLocked(true)
 	return nil
 }
 
@@ -707,26 +739,24 @@ func (u *uuController) SwitchRouter(ctx context.Context, routerSN string) error 
 		return errors.New("尚未登录网易 UU 账号")
 	}
 	prevCfg := u.cfg
-	prevSN, prevType, prevRouters, prevSess, prevCat := u.routerSN, u.routerType, u.routers, u.sess, u.catalog
+	prevSN, prevType, prevRouters, prevSess := u.routerSN, u.routerType, u.routers, u.sess
 	cfg := u.cfg
 	cfg.RouterSN = sn
 	u.cfg = cfg
 	u.routerSN = ""
 	u.routerType = ""
 	u.sess = ""
-	u.catalog = make(map[string]uuCatalogCache)
 	if err := u.ensureSessionLocked(ctx); err != nil {
 		u.cfg = prevCfg
-		u.routerSN, u.routerType, u.routers, u.sess, u.catalog = prevSN, prevType, prevRouters, prevSess, prevCat
+		u.routerSN, u.routerType, u.routers, u.sess = prevSN, prevType, prevRouters, prevSess
 		return err
 	}
-	newSN, newType, newRouters, newSess, newCat := u.routerSN, u.routerType, u.routers, u.sess, u.catalog
-	if err := u.saveConfigLocked(cfg, false); err != nil {
+	if err := u.writeConfigKeepSessionLocked(cfg); err != nil {
 		u.cfg = prevCfg
-		u.routerSN, u.routerType, u.routers, u.sess, u.catalog = prevSN, prevType, prevRouters, prevSess, prevCat
+		u.routerSN, u.routerType, u.routers, u.sess = prevSN, prevType, prevRouters, prevSess
 		return err
 	}
-	u.routerSN, u.routerType, u.routers, u.sess, u.catalog = newSN, newType, newRouters, newSess, newCat
+	u.clearDynamicCachesLocked(false)
 	return nil
 }
 
@@ -775,6 +805,8 @@ func (u *uuController) SetAutoAcc(ctx context.Context, deviceID string, enabled 
 		}
 		return errors.New("更新自动加速设置失败")
 	}
+	u.statusFetchedAt = time.Time{}
+	u.allDevFetchedAt = time.Time{}
 	return nil
 }
 
@@ -828,13 +860,7 @@ func (u *uuController) SetFavorite(ctx context.Context, deviceID string, enabled
 	}
 	cfg := u.cfg
 	cfg.Pinned = nextPinned
-	// Preserve active session/catalog when only updating local pin list.
-	prevSN, prevType, prevRouters, prevSess, prevCat := u.routerSN, u.routerType, u.routers, u.sess, u.catalog
-	if err := u.saveConfigLocked(cfg, false); err != nil {
-		return err
-	}
-	u.routerSN, u.routerType, u.routers, u.sess, u.catalog = prevSN, prevType, prevRouters, prevSess, prevCat
-	return nil
+	return u.writeConfigKeepSessionLocked(cfg)
 }
 
 // RefreshLatency triggers uuplugin node latency measurement via /api/node/latency/refresh.
@@ -865,6 +891,7 @@ func (u *uuController) RefreshLatency(ctx context.Context, _ string) error {
 		return ctx.Err()
 	case <-time.After(500 * time.Millisecond):
 	}
+	clear(u.accDetails)
 	return nil
 }
 
@@ -923,13 +950,15 @@ func (u *uuController) recordGameUsageLocked(deviceID, gameName string) {
 	_ = u.writeConfigKeepSessionLocked(cfg)
 }
 
-func (u *uuController) fetchRecentGamesLocked(ctx context.Context, platform string) []string {
+func (u *uuController) fetchRecentGamesLocked(ctx context.Context, platform string, forceRefresh bool) []string {
 	if platform == "" {
 		return nil
 	}
 	cacheKey := u.routerSN + "|" + platform
-	if c, ok := u.recent[cacheKey]; ok && time.Since(c.fetchedAt) < 5*time.Minute {
-		return c.games
+	if !forceRefresh {
+		if c, ok := u.recent[cacheKey]; ok && time.Since(c.fetchedAt) < uuRecentTTL {
+			return c.games
+		}
 	}
 	var resp struct {
 		Status   string `json:"status"`
@@ -948,6 +977,9 @@ func (u *uuController) fetchRecentGamesLocked(ctx context.Context, platform stri
 			seen[name] = true
 			out = append(out, name)
 		}
+	}
+	if u.recent == nil {
+		u.recent = make(map[string]uuRecentCache)
 	}
 	u.recent[cacheKey] = uuRecentCache{games: out, fetchedAt: time.Now()}
 	return out
@@ -1282,6 +1314,7 @@ func (u *uuController) SwitchNode(ctx context.Context, deviceID, nodeID, lineID 
 			return errors.New("切换加速节点失败")
 		}
 		if accRes.Status == "ok" {
+			clear(u.accDetails)
 			return nil
 		}
 		if accRes.Status != "stopping" {
@@ -1391,12 +1424,7 @@ func (u *uuController) SetDevicePlatform(ctx context.Context, deviceID, platform
 	}
 	cfg := u.cfg
 	cfg.DeviceTypes = nextTypes
-	prevSN, prevType, prevRouters, prevSess, prevCat := u.routerSN, u.routerType, u.routers, u.sess, u.catalog
-	if err := u.saveConfigLocked(cfg, false); err != nil {
-		return err
-	}
-	u.routerSN, u.routerType, u.routers, u.sess, u.catalog = prevSN, prevType, prevRouters, prevSess, prevCat
-	return nil
+	return u.writeConfigKeepSessionLocked(cfg)
 }
 
 // Configure updates or clears the saved NetEase UU session credentials.
@@ -1711,6 +1739,25 @@ func uuUsToMs(v int) int {
 	return (v + 500) / 1000
 }
 
+func (u *uuController) fetchAccDetailCachedLocked(ctx context.Context, deviceKey, active string, info uuDeviceInfo, forceRefresh bool) *gameAccDetail {
+	cacheKey := u.routerSN + "|" + deviceKey + "|" + active
+	if !forceRefresh {
+		if c, ok := u.accDetails[cacheKey]; ok && time.Since(c.fetchedAt) < uuAccDetailTTL && c.detail != nil && c.detail.RTT > 0 {
+			cp := *c.detail
+			return &cp
+		}
+	}
+	detail := u.fetchAccDetailLocked(ctx, info)
+	if detail != nil && detail.RTT > 0 {
+		if u.accDetails == nil {
+			u.accDetails = make(map[string]uuAccDetailCache)
+		}
+		cp := *detail
+		u.accDetails[cacheKey] = uuAccDetailCache{detail: &cp, fetchedAt: time.Now()}
+	}
+	return detail
+}
+
 func (u *uuController) fetchAccDetailLocked(ctx context.Context, info uuDeviceInfo) *gameAccDetail {
 	var resp uuAccDetailResp
 	if err := u.doJSON(ctx, http.MethodPost, "/api/acc-detail", map[string]any{
@@ -1929,7 +1976,19 @@ func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) 
 		}
 	}
 
+	h := sha256.New()
+	h.Write([]byte(platform))
+	h.Write([]byte("|"))
+	h.Write([]byte(strconv.Itoa(len(routes))))
+	h.Write([]byte("|"))
+	for _, rt := range routes {
+		h.Write([]byte(rt.ID))
+		h.Write([]byte{0})
+	}
+	version := platform + "-" + hex.EncodeToString(h.Sum(nil)[:6])
+
 	c := uuCatalogCache{
+		version:    version,
 		routes:     routes,
 		meta:       meta,
 		zoneAuto:   zoneAuto,
@@ -1937,6 +1996,9 @@ func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) 
 		fetchedAt:  time.Now(),
 	}
 	if len(routes) > 0 {
+		if u.catalog == nil {
+			u.catalog = make(map[string]uuCatalogCache)
+		}
 		u.catalog[platform] = c
 	}
 	return c, nil
@@ -1952,6 +2014,10 @@ func uuRevision(key, active, ip string, online bool) string {
 }
 
 func (u *uuController) State(ctx context.Context) (gameState, error) {
+	return u.StateWithRefresh(ctx, false)
+}
+
+func (u *uuController) StateWithRefresh(ctx context.Context, forceRefresh bool) (gameState, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 
@@ -1972,15 +2038,20 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 
 	var user uuUserInfoResp
 	var devs uuDevicesResp
+	needUser := forceRefresh || u.userFetchedAt.IsZero() || time.Since(u.userFetchedAt) >= uuUserInfoTTL
 	fetch := func() error {
-		if err := u.doJSON(ctx, http.MethodGet, "/api/userinfo", nil, u.cfg.UUSessID, u.sess, &user); err != nil {
-			return err
-		}
-		if user.Status != "ok" {
-			if uuIsAuthExpiredStatus(user.Status) {
-				return errUUAuthExpired
+		if needUser {
+			if err := u.doJSON(ctx, http.MethodGet, "/api/userinfo", nil, u.cfg.UUSessID, u.sess, &user); err != nil {
+				return err
 			}
-			return errors.New("userinfo status not ok")
+			if user.Status != "ok" {
+				if uuIsAuthExpiredStatus(user.Status) {
+					return errUUAuthExpired
+				}
+				return errors.New("userinfo status not ok")
+			}
+		} else {
+			user = u.cachedUser
 		}
 		if err := u.doJSON(ctx, http.MethodGet, "/api/devices/", nil, u.cfg.UUSessID, u.sess, &devs); err != nil {
 			return err
@@ -1990,6 +2061,10 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 				return errUUAuthExpired
 			}
 			return errors.New("devices status not ok")
+		}
+		if needUser {
+			u.cachedUser = user
+			u.userFetchedAt = time.Now()
 		}
 		return nil
 	}
@@ -2017,20 +2092,45 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 		}
 	}
 
-	// Best-effort fetch of /api/status for per-device auto_acc & refresh interval.
+	// Tiered cache for /api/status (per-device auto_acc & refresh interval, 2m TTL, invalidated on SetAutoAcc/SwitchRouter).
 	var statusResp uuStatusResp
-	_ = u.doJSON(ctx, http.MethodGet, "/api/status", nil, u.cfg.UUSessID, u.sess, &statusResp)
+	if !forceRefresh && !u.statusFetchedAt.IsZero() && time.Since(u.statusFetchedAt) < uuStatusTTL {
+		statusResp = u.cachedStatus
+	} else {
+		if err := u.doJSON(ctx, http.MethodGet, "/api/status", nil, u.cfg.UUSessID, u.sess, &statusResp); err == nil && (statusResp.Status == "ok" || statusResp.Status == "") {
+			u.cachedStatus = statusResp
+			u.statusFetchedAt = time.Now()
+		} else if !u.statusFetchedAt.IsZero() {
+			statusResp = u.cachedStatus
+		}
+	}
 
-	// Best-effort fetch of /api/devicesetting/all-devices for cloud auto_acc fallback.
+	// Tiered cache for /api/devicesetting/all-devices (cloud auto_acc fallback, 10m TTL, invalidated on SetAutoAcc/SwitchRouter).
 	cloudAutoAcc := make(map[string]bool)
-	var allDevs uuAllDevicesResp
-	if err := u.doJSON(ctx, http.MethodGet, "/api/devicesetting/all-devices", nil, u.cfg.UUSessID, u.sess, &allDevs); err == nil && allDevs.Status == "ok" {
-		for _, grp := range allDevs.AllDevices {
-			for _, d := range grp.Devices {
-				k := uuDeviceKey(d.DeviceInfo)
-				if d.Custom.AutoAcc {
-					cloudAutoAcc[k] = true
+	if !forceRefresh && !u.allDevFetchedAt.IsZero() && time.Since(u.allDevFetchedAt) < uuAllDevicesTTL {
+		for k, v := range u.cachedAutoAcc {
+			cloudAutoAcc[k] = v
+		}
+	} else {
+		var allDevs uuAllDevicesResp
+		if err := u.doJSON(ctx, http.MethodGet, "/api/devicesetting/all-devices", nil, u.cfg.UUSessID, u.sess, &allDevs); err == nil && allDevs.Status == "ok" {
+			for _, grp := range allDevs.AllDevices {
+				for _, d := range grp.Devices {
+					k := uuDeviceKey(d.DeviceInfo)
+					if d.Custom.AutoAcc {
+						cloudAutoAcc[k] = true
+					}
 				}
+			}
+			cp := make(map[string]bool, len(cloudAutoAcc))
+			for k, v := range cloudAutoAcc {
+				cp[k] = v
+			}
+			u.cachedAutoAcc = cp
+			u.allDevFetchedAt = time.Now()
+		} else if !u.allDevFetchedAt.IsZero() {
+			for k, v := range u.cachedAutoAcc {
+				cloudAutoAcc[k] = v
 			}
 		}
 	}
@@ -2104,11 +2204,12 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 				accDuration = int64(*d.AccPeriod)
 				hasDuration = true
 			}
-			accDetail = u.fetchAccDetailLocked(ctx, d.DeviceInfo)
+			accDetail = u.fetchAccDetailCachedLocked(ctx, key, active, d.DeviceInfo, forceRefresh)
 		}
 
 		routes := make([]gameRoute, 0)
 		var gameMeta map[string]gameInfo
+		catalogVersion := ""
 		routesError := false
 		effPlatform := u.effectivePlatformLocked(key, d.DeviceInfo.Type)
 		if effPlatform != "" {
@@ -2118,6 +2219,7 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 				if cat.routes != nil {
 					routes = cat.routes
 				}
+				catalogVersion = cat.version
 				if len(cat.meta) > 0 {
 					gameMeta = make(map[string]gameInfo, len(cat.meta))
 					for k, v := range cat.meta {
@@ -2154,7 +2256,7 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 
 		// Merge persisted usage frequency + NetEase cloud recent games into per-device gameMeta.
 		usageMap := u.cfg.GameUsage[obsKey]
-		recentGames := u.fetchRecentGamesLocked(ctx, effPlatform)
+		recentGames := u.fetchRecentGamesLocked(ctx, effPlatform, forceRefresh)
 		if len(usageMap) > 0 || len(recentGames) > 0 {
 			if gameMeta == nil {
 				gameMeta = make(map[string]gameInfo)
@@ -2219,10 +2321,11 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 			HasDuration:   hasDuration,
 			AutoAcc:       autoAcc,
 			Favorite:      favorite,
-			RoutesError:   routesError,
-			Revision:      uuRevision(key, active, d.DeviceInfo.IP, online),
-			Routes:        routes,
-			GameMeta:      gameMeta,
+			RoutesError:      routesError,
+			Revision:         uuRevision(key, active, d.DeviceInfo.IP, online),
+			CatalogVersion:   catalogVersion,
+			Routes:           routes,
+			GameMeta:         gameMeta,
 		})
 	}
 
@@ -2259,8 +2362,8 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 	refreshInterval := 10
 	if statusResp.DevicesRefreshInterval > 0 {
 		refreshInterval = statusResp.DevicesRefreshInterval
-		if refreshInterval < 5 {
-			refreshInterval = 5
+		if refreshInterval < 10 {
+			refreshInterval = 10
 		}
 		if refreshInterval > 60 {
 			refreshInterval = 60
@@ -2349,6 +2452,7 @@ func (u *uuController) Apply(ctx context.Context, cmd gameCommand) error {
 					}
 				}
 				if stopped {
+					clear(u.accDetails)
 					return nil
 				}
 			}
@@ -2431,6 +2535,7 @@ func (u *uuController) Apply(ctx context.Context, cmd gameCommand) error {
 				u.recordGameUsageLocked(cmd.Device, appliedGameName)
 			}
 			delete(u.recent, u.routerSN+"|"+u.effectivePlatformLocked(cmd.Device, targetInfo.Type))
+			clear(u.accDetails)
 			return nil
 		}
 		if accRes.Status != "stopping" {

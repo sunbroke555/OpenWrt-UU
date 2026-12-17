@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -487,8 +488,8 @@ func TestUUEdgeCasesAndFeatures(t *testing.T) {
 	if !got.Devices[0].RoutesError || got.Devices[0].ActiveRoute == nil || got.Devices[0].ActiveRoute.Game != "Splatoon" || got.Devices[0].AccDuration != 1200 {
 		t.Fatalf("expected RoutesError + ActiveRoute + AccDuration=1200, got %+v", got.Devices[0])
 	}
-	if len(got.Routers) != 2 || got.RefreshInterval != 5 {
-		t.Fatalf("expected 2 routers and clamped refreshInterval=5, got routers=%+v interval=%d", got.Routers, got.RefreshInterval)
+	if len(got.Routers) != 2 || got.RefreshInterval != 10 {
+		t.Fatalf("expected 2 routers and clamped refreshInterval=10, got routers=%+v interval=%d", got.Routers, got.RefreshInterval)
 	}
 
 	// 3. Toggle auto-acc
@@ -1270,5 +1271,165 @@ func TestUUGameUsageFrequencyAndRecentList(t *testing.T) {
 	json.Unmarshal(rec.Body.Bytes(), &st2)
 	if st2.Devices[0].GameMeta["马力欧卡丁车"].UseCount < 2 || st2.Devices[0].GameMeta["斯普拉遁"].UseCount < 1 {
 		t.Fatalf("expected persisted frequency counts, got %+v", st2.Devices[0].GameMeta)
+	}
+}
+
+func TestUUTieredCachingAndLitePolling(t *testing.T) {
+	hits := make(map[string]int)
+	autoAcc := false
+	rtt := 28
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits[r.URL.Path]++
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/routers/":
+			w.Write([]byte(`{"status":"ok","routers":[{"sn":"aa:bb:cc:dd:ee:ff.1","friendly_name":"客厅","type":"openwrt","version":"v14.14.4","active":true}]}`))
+		case "/api/sess":
+			w.Write([]byte(`{"status":"ok","sess":"sess-cache-1"}`))
+		case "/api/login-uu-sess":
+			w.Write([]byte(`{"status":"ok"}`))
+		case "/api/userinfo":
+			w.Write([]byte(`{"status":"ok","vip":"yes","remain_seconds":86400,"max_devices":2,"max_devices_auto_acc":2}`))
+		case "/api/status":
+			fmt.Fprintf(w, `{"status":"ok","devices_refresh_interval":3,"device_settings":{"switch-aa:00:00:00:00:01":{"auto_acc":%t}}}`, autoAcc)
+		case "/api/devicesetting/all-devices":
+			fmt.Fprintf(w, `{"status":"ok","all_devices":[{"router_name":"客厅","devices":[{"custom":{"auto_acc":%t},"deviceinfo":{"type":"switch","mac":"aa:00:00:00:00:01"}}]}]}`, autoAcc)
+		case "/api/devicesetting/auto-acc":
+			var body struct {
+				AutoAcc bool `json:"auto_acc"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			autoAcc = body.AutoAcc
+			w.Write([]byte(`{"status":"ok"}`))
+		case "/api/node/latency/refresh":
+			rtt = 19
+			w.Write([]byte(`{"status":"ok"}`))
+		case "/api/acc-detail":
+			fmt.Fprintf(w, `{"status":"ok","detail":{"acc_node":{"id":"n1","name":"东京01","line_name":"华东专线","latency":%d,"loss":0},"latency":{"display":{"rtt":%d,"loss":0}},"nat_type":"A"}}`, rtt, rtt)
+		case "/api/devices/":
+			w.Write([]byte(`{"status":"ok","online":true,"devices":[{"acc_status":"acced","name":"Switch","deviceinfo":{"type":"switch","mac":"aa:00:00:00:00:01","ip":"192.168.0.10","hostname":"Switch","acced":true,"acc_duration":120}}],"game_mode_setting":{"device_setting":{"switch-aa:00:00:00:00:01":{"acc_mode":"game","game_id":"g1","game_name":"斯普拉遁3","zone_id":"z1","zone_name":"智能匹配","server_id":"s1","server_name":"所有服务器"}}}}`))
+		case "/api/areas/":
+			w.Write([]byte(`{"status":"ok","areas":[{"name":"auto","display":"自动"},{"name":"jp","display":"日本"}]}`))
+		case "/api/gamelist":
+			w.Write([]byte(`{"status":"ok","gamelist":{"switch":{"S":[{"game_id":"g1","game_name":"斯普拉遁3","is_hot":true,"router_hot_weight":100,"search_string":"splatoon3"}],"M":[{"game_id":"g2","game_name":"马力欧卡丁车","search_string":"mk8"}]}},"zonelist":{"g1":[{"zone_id":"z1","zone_name":"智能匹配"}],"g2":[{"zone_id":"z2","zone_name":"智能匹配"}]},"serverlist":{"z1":[{"server_id":"s1","server_name":"所有服务器"}],"z2":[{"server_id":"s2","server_name":"所有服务器"}]}}`))
+		case "/api/recent-acc-gamelist":
+			w.Write([]byte(`{"status":"ok","gamelist":[{"game_name":"斯普拉遁3"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u := newUUController()
+	u.baseURL = srv.URL
+	u.configPath = filepath.Join(t.TempDir(), "uu-account.json")
+	u.lanMAC = func() string { return "aa:bb:cc:dd:ee:ff" }
+	u.lanOnline = func(_ context.Context, _ []uuDeviceInfo) (map[string]bool, bool) {
+		return map[string]bool{"switch-aa:00:00:00:00:01": true}, true
+	}
+	a := auth{controller: u}
+
+	// Configure account (1st State call)
+	rec := httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"sessId":"1234567890abcdef"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("configure failed: %d %s", rec.Code, rec.Body.String())
+	}
+	fullSize := len(rec.Body.Bytes())
+	var st gameState
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Devices) != 1 || st.Devices[0].CatalogVersion == "" || st.Devices[0].CatalogUnchanged {
+		t.Fatalf("expected catalogVersion on initial full state, got %+v", st.Devices)
+	}
+	ver := st.Devices[0].CatalogVersion
+
+	// 4 more lite polls with matching catalogVersion
+	var liteBody []byte
+	for i := range 4 {
+		rec = httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/game-control?lite=1&have="+st.Devices[0].ID+"="+ver, nil)
+		a.manage(t.Context(), rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("lite poll %d failed: %d %s", i, rec.Code, rec.Body.String())
+		}
+		liteBody = rec.Body.Bytes()
+	}
+
+	// Verify steady-state caching: 5 total State calls -> only /api/devices/ hit 5 times; all cached endpoints hit ONCE!
+	for ep, want := range map[string]int{
+		"/api/devices/":                  5,
+		"/api/userinfo":                  1,
+		"/api/status":                    1,
+		"/api/devicesetting/all-devices": 1,
+		"/api/acc-detail":                1,
+		"/api/gamelist":                  1,
+		"/api/areas/":                    1,
+		"/api/recent-acc-gamelist":       1,
+	} {
+		if hits[ep] != want {
+			t.Fatalf("endpoint %s: got %d hits, want %d (all hits=%v)", ep, hits[ep], want, hits)
+		}
+	}
+
+	// Verify lite payload omits routes & gameMeta, keeps catalogUnchanged + gameUsage
+	var liteSt gameState
+	if err := json.Unmarshal(liteBody, &liteSt); err != nil {
+		t.Fatal(err)
+	}
+	if !liteSt.Devices[0].CatalogUnchanged || len(liteSt.Devices[0].Routes) != 0 || len(liteSt.Devices[0].GameMeta) != 0 {
+		t.Fatalf("expected lite catalogUnchanged=true with empty routes/gameMeta, got %+v", liteSt.Devices[0])
+	}
+	if liteSt.Devices[0].GameUsage["斯普拉遁3"].UseCount < 1 {
+		t.Fatalf("expected compact gameUsage delta preserved in lite poll, got %+v", liteSt.Devices[0].GameUsage)
+	}
+	if len(liteBody) >= fullSize {
+		t.Fatalf("expected lite payload (%d B) < full payload (%d B)", len(liteBody), fullSize)
+	}
+
+	// Manual refresh (?refresh=1) must bypass short caches but preserve 6h catalog cache
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodGet, "/game-control?refresh=1", nil))
+	if rec.Code != 200 {
+		t.Fatalf("refresh=1 failed: %d %s", rec.Code, rec.Body.String())
+	}
+	for ep, want := range map[string]int{
+		"/api/devices/":                  6,
+		"/api/userinfo":                  2,
+		"/api/status":                    2,
+		"/api/devicesetting/all-devices": 2,
+		"/api/acc-detail":                2,
+		"/api/recent-acc-gamelist":       2,
+		"/api/gamelist":                  1,
+		"/api/areas/":                    1,
+	} {
+		if hits[ep] != want {
+			t.Fatalf("after refresh=1 endpoint %s: got %d hits, want %d (all hits=%v)", ep, hits[ep], want, hits)
+		}
+	}
+
+	// SetAutoAcc invalidates status + all-devices so read-back confirms true immediately
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"auto-acc","device":"switch-aa:00:00:00:00:01","enabled":true}`)))
+	if rec.Code != 200 {
+		t.Fatalf("auto-acc failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var autoSt gameState
+	_ = json.Unmarshal(rec.Body.Bytes(), &autoSt)
+	if !autoSt.Devices[0].AutoAcc {
+		t.Fatalf("expected AutoAcc=true after cache invalidation, got %+v", autoSt.Devices[0])
+	}
+
+	// RefreshLatency invalidates acc-detail so new RTT=19 is returned immediately
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"refresh-latency","device":"switch-aa:00:00:00:00:01"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("refresh-latency failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var latSt gameState
+	_ = json.Unmarshal(rec.Body.Bytes(), &latSt)
+	if latSt.Devices[0].AccDetail == nil || latSt.Devices[0].AccDetail.RTT != 19 {
+		t.Fatalf("expected fresh RTT=19 after refresh-latency invalidation, got %+v", latSt.Devices[0].AccDetail)
 	}
 }
