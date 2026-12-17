@@ -1239,6 +1239,51 @@ func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) 
 	seenGames := make(map[string]bool)
 	routes := make([]gameRoute, 0)
 	meta := make(map[string]gameInfo)
+
+	// Fetch official whole-console area acceleration options (e.g., Switch/PS/Xbox).
+	var areaResp struct {
+		Status string `json:"status"`
+		Areas  []struct {
+			Name      string `json:"name"`
+			Display   string `json:"display"`
+			LargeIcon string `json:"large_icon"`
+		} `json:"areas"`
+	}
+	if err := u.doJSON(ctx, http.MethodGet, "/api/areas/?platform="+url.QueryEscape(platform), nil, u.cfg.UUSessID, u.sess, &areaResp); err == nil && areaResp.Status == "ok" && len(areaResp.Areas) > 0 {
+		var areaIcon string
+		var searchTerms []string
+		seenArea := make(map[string]bool)
+		for _, a := range areaResp.Areas {
+			code := strings.TrimSpace(a.Name)
+			if code == "" || seenArea[code] {
+				continue
+			}
+			seenArea[code] = true
+			disp := strings.TrimSpace(a.Display)
+			if disp == "" {
+				disp = uuAreaDisplay(code)
+			}
+			if areaIcon == "" {
+				areaIcon = sanitizeUUIconURL(a.LargeIcon)
+			}
+			routes = append(routes, gameRoute{
+				ID:     "area|" + code,
+				Game:   "全区服加速",
+				Region: disp,
+				Server: "所有服务器",
+			})
+			searchTerms = append(searchTerms, strings.ToLower(code), strings.ToLower(disp))
+		}
+		if len(routes) > 0 {
+			meta["全区服加速"] = gameInfo{
+				Icon:   areaIcon,
+				Letter: "#",
+				Hot:    1000,
+				Search: trimRunes("quanqufu;qqf;all;area;global;"+strings.Join(searchTerms, ";"), 240),
+			}
+		}
+	}
+
 	letters := make([]string, 0, len(resp.GameList[platform]))
 	for letter := range resp.GameList[platform] {
 		letters = append(letters, letter)
@@ -1626,13 +1671,35 @@ func (u *uuController) Apply(ctx context.Context, cmd gameCommand) error {
 	}
 
 	parts := strings.Split(cmd.Route, "|")
-	if len(parts) != 3 {
+	isArea := len(parts) == 2 && parts[0] == "area" && strings.TrimSpace(parts[1]) != ""
+	if !isArea && len(parts) != 3 {
 		return errors.New("区服路由无效")
 	}
-	gameID, zoneID, serverID := parts[0], parts[1], parts[2]
-	cat, err := u.fetchCatalogLocked(ctx, targetInfo.Type)
-	if err != nil {
-		return err
+
+	var setting map[string]any
+	if isArea {
+		setting = map[string]any{
+			"acc_mode":  "area",
+			"area_name": strings.TrimSpace(parts[1]),
+			"key_type":  "device",
+			"key":       cmd.Device,
+		}
+	} else {
+		gameID, zoneID, serverID := parts[0], parts[1], parts[2]
+		cat, err := u.fetchCatalogLocked(ctx, targetInfo.Type)
+		if err != nil {
+			return err
+		}
+		setting = map[string]any{
+			"acc_mode":    "game",
+			"game_id":     gameID,
+			"zone_id":     zoneID,
+			"server_id":   serverID,
+			"zone_auto":   cat.zoneAuto[zoneID],
+			"server_auto": cat.serverAuto[serverID],
+			"key_type":    "device",
+			"key":         cmd.Device,
+		}
 	}
 
 	if cmd.Action == "switch" && accing {
@@ -1645,17 +1712,8 @@ func (u *uuController) Apply(ctx context.Context, cmd gameCommand) error {
 	}
 
 	if err := u.doJSON(ctx, http.MethodPost, "/api/acc-mode-setting", map[string]any{
-		"acc_mode": "game",
-		"game_mode_setting": []map[string]any{{
-			"acc_mode":    "game",
-			"game_id":     gameID,
-			"zone_id":     zoneID,
-			"server_id":   serverID,
-			"zone_auto":   cat.zoneAuto[zoneID],
-			"server_auto": cat.serverAuto[serverID],
-			"key_type":    "device",
-			"key":         cmd.Device,
-		}},
+		"acc_mode":          "game",
+		"game_mode_setting": []map[string]any{setting},
 	}, u.cfg.UUSessID, u.sess, nil); err != nil {
 		return err
 	}

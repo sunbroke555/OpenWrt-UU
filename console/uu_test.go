@@ -833,3 +833,109 @@ func TestUUGameMetaAndIconSanitization(t *testing.T) {
 		t.Fatalf("unexpected gameMeta for 恶意测试: %+v", m2)
 	}
 }
+
+func TestUUAreaModeCatalogAndApply(t *testing.T) {
+	activeArea := "na"
+	var gotModeReq map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/routers/":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "routers": []map[string]any{{"sn": "aa:bb:cc:dd:ee:ff.test", "type": "openwrt", "active": true}}})
+		case "/api/sess":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "sess": "s-area"})
+		case "/api/login-uu-sess", "/api/status", "/api/devicesetting/all-devices", "/api/stop-acc", "/api/acc":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/userinfo":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "vip": "yes", "max_devices": 2})
+		case "/api/devices/":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"online": true,
+				"devices": []map[string]any{{
+					"acc_status": "acced",
+					"name":       "Switch",
+					"deviceinfo": map[string]any{"acc_duration": 100, "acced": true, "ip": "192.168.0.158", "mac": "aa:00:00:00:00:01", "type": "switch"},
+				}},
+				"game_mode_setting": map[string]any{
+					"device_setting": map[string]any{
+						"switch-aa:00:00:00:00:01": map[string]any{"acc_mode": "area", "area_name": activeArea},
+					},
+				},
+			})
+		case "/api/areas/":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"areas": []map[string]any{
+					{"name": "auto", "display": "自动", "large_icon": "https://uu.fp.ps.netease.com/file/auto.png"},
+					{"name": "jp", "display": "日本", "large_icon": "https://uu.fp.ps.netease.com/file/jp.png"},
+					{"name": "na", "display": "美国", "large_icon": "https://uu.fp.ps.netease.com/file/na.png"},
+				},
+			})
+		case "/api/gamelist":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"gamelist": map[string]any{"switch": map[string]any{"S": []map[string]any{{"game_id": "g1", "game_name": "斯普拉遁"}}}},
+				"zonelist": map[string]any{"g1": []map[string]any{{"zone_id": "z1", "zone_name": "日本"}}},
+				"serverlist": map[string]any{"z1": []map[string]any{{"server_id": "s1", "server_name": "东京"}}},
+			})
+		case "/api/acc-mode-setting":
+			json.NewDecoder(r.Body).Decode(&gotModeReq)
+			if arr, ok := gotModeReq["game_mode_setting"].([]any); ok && len(arr) == 1 {
+				if item, ok := arr[0].(map[string]any); ok {
+					if an, ok := item["area_name"].(string); ok {
+						activeArea = an
+					}
+				}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u := newUUController()
+	u.baseURL = srv.URL
+	u.configPath = filepath.Join(t.TempDir(), "uu-account.json")
+	u.lanMAC = func() string { return "aa:bb:cc:dd:ee:ff" }
+	u.lanOnline = func(_ context.Context, _ []uuDeviceInfo) (map[string]bool, bool) {
+		return map[string]bool{"switch-aa:00:00:00:00:01": true}, true
+	}
+	a := auth{controller: u}
+
+	rec := httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"sessId":"1234567890abcdef"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("configure failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var st gameState
+	json.Unmarshal(rec.Body.Bytes(), &st)
+	d := st.Devices[0]
+	if len(d.Routes) != 4 || d.Routes[0].ID != "area|auto" || d.Routes[0].Game != "全区服加速" || d.Routes[2].ID != "area|na" {
+		t.Fatalf("expected area routes prepended, got %+v", d.Routes)
+	}
+	if d.GameMeta["全区服加速"].Hot != 1000 || d.GameMeta["全区服加速"].Icon == "" {
+		t.Fatalf("unexpected area gameMeta: %+v", d.GameMeta["全区服加速"])
+	}
+
+	// Switch from area|na to area|jp
+	cmdBody, _ := json.Marshal(gameCommand{Device: d.ID, Revision: d.Revision, Action: "switch", Route: "area|jp"})
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-control", strings.NewReader(string(cmdBody))))
+	if rec.Code != 200 {
+		t.Fatalf("area switch failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if gotModeReq["acc_mode"] != "game" {
+		t.Fatalf("outer acc_mode must be game for per-device area setting, got %+v", gotModeReq)
+	}
+	arr := gotModeReq["game_mode_setting"].([]any)
+	item := arr[0].(map[string]any)
+	if item["acc_mode"] != "area" || item["area_name"] != "jp" || item["key"] != d.ID {
+		t.Fatalf("unexpected area setting payload: %+v", item)
+	}
+	st = gameState{}
+	json.Unmarshal(rec.Body.Bytes(), &st)
+	if st.Devices[0].Active != "area|jp" {
+		t.Fatalf("expected active=area|jp, got %q", st.Devices[0].Active)
+	}
+}
