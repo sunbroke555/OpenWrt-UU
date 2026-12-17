@@ -1,0 +1,960 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/md5"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	uuDefaultBaseURL    = "https://router.uu.163.com"
+	uuAccountConfigPath = "/etc/uu-account.json"
+	uuCatalogTTL        = 30 * time.Minute
+	uuAppSignKey        = "60c3ccbe5ad4748a579fa80fef7161a6"
+)
+
+type uuAccountConfig struct {
+	UUSessID string `json:"uu_sess_id"`
+	DeviceID string `json:"device_id,omitempty"`
+	RouterSN string `json:"router_sn,omitempty"`
+}
+
+type uuCatalogCache struct {
+	routes     []gameRoute
+	zoneAuto   map[string]bool
+	serverAuto map[string]bool
+	fetchedAt  time.Time
+}
+
+type uuController struct {
+	baseURL    string
+	configPath string
+	client     *http.Client
+	lanMAC     func() string
+
+	mu              sync.Mutex
+	loaded          bool
+	cfg             uuAccountConfig
+	routerSN        string
+	sess            string
+	catalog         map[string]uuCatalogCache
+	pendingDeviceID string
+	pendingSessID   string
+	pendingMobile   string
+	pendingTimes    int
+}
+
+func newUUController() *uuController {
+	return &uuController{
+		baseURL:    uuDefaultBaseURL,
+		configPath: uuAccountConfigPath,
+		client:     &http.Client{Timeout: 15 * time.Second},
+		lanMAC: func() string {
+			_, mac := address("br-lan")
+			return mac
+		},
+		catalog: make(map[string]uuCatalogCache),
+	}
+}
+
+func (u *uuController) loadConfigLocked() error {
+	if u.loaded {
+		return nil
+	}
+	data, err := os.ReadFile(u.configPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			u.loaded = true
+			return nil
+		}
+		return err
+	}
+	var cfg uuAccountConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return err
+	}
+	cfg.UUSessID = strings.TrimSpace(cfg.UUSessID)
+	cfg.DeviceID = strings.TrimSpace(cfg.DeviceID)
+	cfg.RouterSN = strings.TrimSpace(cfg.RouterSN)
+	u.cfg = cfg
+	u.loaded = true
+	return nil
+}
+
+func (u *uuController) saveConfigLocked(cfg uuAccountConfig, clearCfg bool) error {
+	if err := os.MkdirAll(filepath.Dir(u.configPath), 0755); err != nil {
+		return errors.New("无法创建配置目录")
+	}
+	if clearCfg {
+		if err := os.Remove(u.configPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return errors.New("清除配置失败")
+		}
+	} else {
+		raw, _ := json.MarshalIndent(cfg, "", "  ")
+		tmp := u.configPath + ".tmp"
+		if err := os.WriteFile(tmp, raw, 0600); err != nil {
+			return errors.New("保存配置失败")
+		}
+		if err := os.Rename(tmp, u.configPath); err != nil {
+			os.Remove(tmp)
+			return errors.New("保存配置失败")
+		}
+	}
+	u.cfg = cfg
+	u.loaded = true
+	u.routerSN = ""
+	u.sess = ""
+	clear(u.catalog)
+	return nil
+}
+
+func uuRandomDeviceID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		sum := sha256.Sum256([]byte(strconv.FormatInt(time.Now().UnixNano(), 10)))
+		return hex.EncodeToString(sum[:8])
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// uuOffsetDeviceID applies the +2 Caesar shift expected in the EAD header
+// (DeviceId.getOffsetDeviceId in the official client).
+func uuOffsetDeviceID(s string) string {
+	out := make([]byte, len(s))
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			c = 'a' + (c-'a'+2)%26
+		case c >= 'A' && c <= 'Z':
+			c = 'A' + (c-'A'+2)%26
+		case c >= '0' && c <= '9':
+			c = '0' + (c-'0'+2)%10
+		}
+		out[i] = c
+	}
+	return string(out)
+}
+
+func uuAESKey(deviceID string) []byte {
+	raw := []byte(deviceID)
+	if len(raw) >= 16 {
+		return raw[:16]
+	}
+	sum := md5.Sum(raw)
+	return sum[:]
+}
+
+func uuEncryptBody(plain []byte, deviceID string) (string, error) {
+	blk, err := aes.NewCipher(uuAESKey(deviceID))
+	if err != nil {
+		return "", err
+	}
+	pad := aes.BlockSize - len(plain)%aes.BlockSize
+	buf := make([]byte, len(plain)+pad)
+	copy(buf, plain)
+	for i := len(plain); i < len(buf); i++ {
+		buf[i] = byte(pad)
+	}
+	out := make([]byte, len(buf))
+	for off := 0; off < len(buf); off += aes.BlockSize {
+		blk.Encrypt(out[off:off+aes.BlockSize], buf[off:off+aes.BlockSize])
+	}
+	return base64.StdEncoding.EncodeToString(out), nil
+}
+
+func uuDecryptBody(b64 string, deviceID string) ([]byte, error) {
+	ct, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+	if err != nil {
+		return nil, err
+	}
+	if len(ct) == 0 || len(ct)%aes.BlockSize != 0 {
+		return nil, errors.New("响应密文长度无效")
+	}
+	blk, err := aes.NewCipher(uuAESKey(deviceID))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, len(ct))
+	for off := 0; off < len(ct); off += aes.BlockSize {
+		blk.Decrypt(out[off:off+aes.BlockSize], ct[off:off+aes.BlockSize])
+	}
+	pad := int(out[len(out)-1])
+	if pad < 1 || pad > aes.BlockSize || pad > len(out) {
+		return nil, errors.New("响应密文填充无效")
+	}
+	for i := len(out) - pad; i < len(out); i++ {
+		if int(out[i]) != pad {
+			return nil, errors.New("响应密文填充无效")
+		}
+	}
+	return out[:len(out)-pad], nil
+}
+
+// uuEncodePostContent matches the client's URL encoding before MD5 signing:
+// unescaped set is [A-Za-z0-9._-~/], all other bytes are %XX uppercase.
+func uuEncodePostContent(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) * 2)
+	const hexDigits = "0123456789ABCDEF"
+	for i := range len(s) {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '~' || c == '/' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&0x0f])
+		}
+	}
+	return b.String()
+}
+
+func uuSign(query, seed, plainBody string) string {
+	var b strings.Builder
+	if query != "" {
+		b.WriteString(query)
+		b.WriteString("&seed=")
+	} else {
+		b.WriteString("seed=")
+	}
+	b.WriteString(seed)
+	b.WriteString("&key=")
+	b.WriteString(uuAppSignKey)
+	if plainBody != "" {
+		b.WriteString("&post_content=")
+		b.WriteString(uuEncodePostContent(plainBody))
+	}
+	sum := md5.Sum([]byte(b.String()))
+	return strings.ToUpper(hex.EncodeToString(sum[:]))
+}
+
+func (u *uuController) doApp(ctx context.Context, path string, body any, deviceID, uuSessID string, out any) (string, error) {
+	seed := strconv.FormatInt(time.Now().Unix(), 10)
+	var plain string
+	var rdr io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return "", err
+		}
+		plain = string(raw)
+		enc, err := uuEncryptBody(raw, deviceID)
+		if err != nil {
+			return "", err
+		}
+		rdr = strings.NewReader(enc)
+	}
+	sign := uuSign("", seed, plain)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.baseURL+path, rdr)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	req.Header.Set("SystemType", "android")
+	req.Header.Set("SystemVersion", "33")
+	req.Header.Set("AppVersion", "651")
+	req.Header.Set("AppVersionCode", "6.6.1")
+	req.Header.Set("BundleId", "com.netease.uurouter")
+	req.Header.Set("Channel", "official")
+	req.Header.Set("Locale", "zh_CN")
+	req.Header.Set("ConnectMode", "domain")
+	req.Header.Set("RN-Version", "254")
+	req.Header.Set("Abi", "arm64-v8a")
+	req.Header.Set("UUBarCommit", "2fc0906")
+	req.Header.Set("EAD", uuOffsetDeviceID(deviceID))
+	req.Header.Set("Seed", seed)
+	req.Header.Set("Sign", sign)
+	if uuSessID != "" {
+		req.Header.Set("Ntes-UU", uuSessID)
+	}
+	resp, err := u.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("uu app %s: http %d", path, resp.StatusCode)
+	}
+	respSess := strings.TrimSpace(resp.Header.Get("Ntes-UU"))
+	trimmed := bytes.TrimSpace(raw)
+	if out == nil || len(trimmed) == 0 {
+		return respSess, nil
+	}
+	if !strings.EqualFold(strings.TrimSpace(resp.Header.Get("Encryption")), "false") {
+		dec, err := uuDecryptBody(string(trimmed), deviceID)
+		if err != nil {
+			return respSess, err
+		}
+		trimmed = dec
+	}
+	return respSess, json.Unmarshal(trimmed, out)
+}
+
+func normalizePhone(countryCode, mobile string) (string, string, error) {
+	cc := strings.TrimPrefix(strings.TrimSpace(countryCode), "+")
+	if cc == "" {
+		cc = "86"
+	}
+	for i := range len(cc) {
+		if cc[i] < '0' || cc[i] > '9' {
+			return "", "", errors.New("国家/地区区号格式无效")
+		}
+	}
+	m := strings.TrimSpace(mobile)
+	if len(m) < 6 || len(m) > 15 {
+		return "", "", errors.New("请输入有效的手机号")
+	}
+	for i := range len(m) {
+		if m[i] < '0' || m[i] > '9' {
+			return "", "", errors.New("手机号只能包含数字")
+		}
+	}
+	return cc, m, nil
+}
+
+// SendSMSCode initializes an app session via /app/auth and requests an SMS login code via /app/code.
+func (u *uuController) SendSMSCode(ctx context.Context, countryCode, mobile string) error {
+	cc, m, err := normalizePhone(countryCode, mobile)
+	if err != nil {
+		return err
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	if u.pendingDeviceID == "" || u.pendingSessID == "" || u.pendingMobile != cc+"-"+m {
+		devID := uuRandomDeviceID()
+		var authRes struct {
+			Status    string `json:"status"`
+			Message   string `json:"message"`
+			SessionID string `json:"session_id"`
+		}
+		hdrSess, err := u.doApp(ctx, "/app/auth", nil, devID, "", &authRes)
+		if err != nil {
+			return errors.New("连接网易 UU 认证服务失败")
+		}
+		sessID := hdrSess
+		if sessID == "" {
+			sessID = strings.TrimSpace(authRes.SessionID)
+		}
+		if authRes.Status != "ok" || sessID == "" {
+			if authRes.Message != "" {
+				return errors.New(authRes.Message)
+			}
+			return errors.New("初始化 UU 登录会话失败")
+		}
+		u.pendingDeviceID = devID
+		u.pendingSessID = sessID
+		u.pendingMobile = cc + "-" + m
+		u.pendingTimes = 0
+	}
+
+	var codeRes struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}
+	_, err = u.doApp(ctx, "/app/code", map[string]any{
+		"country_code": cc,
+		"mobile":       m,
+		"type":         0,
+		"for":          0,
+		"times":        u.pendingTimes,
+	}, u.pendingDeviceID, u.pendingSessID, &codeRes)
+	if err != nil {
+		return errors.New("发送短信验证码失败，请稍后重试")
+	}
+	if codeRes.Status != "ok" {
+		if codeRes.Message != "" {
+			return errors.New(codeRes.Message)
+		}
+		return errors.New("发送短信验证码失败")
+	}
+	u.pendingTimes++
+	return nil
+}
+
+// LoginWithSMS completes phone + SMS login via /app/account/login and persists uu_sess_id.
+func (u *uuController) LoginWithSMS(ctx context.Context, countryCode, mobile, code, routerSN string) error {
+	cc, m, err := normalizePhone(countryCode, mobile)
+	if err != nil {
+		return err
+	}
+	code = strings.TrimSpace(code)
+	if len(code) < 4 || len(code) > 8 {
+		return errors.New("请输入有效的短信验证码")
+	}
+	for i := range len(code) {
+		if code[i] < '0' || code[i] > '9' {
+			return errors.New("验证码只能包含数字")
+		}
+	}
+	sn := strings.TrimSpace(routerSN)
+	if strings.ContainsAny(sn, "\r\n\x00 ") {
+		return errors.New("路由器 SN 格式无效")
+	}
+
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	if u.pendingDeviceID == "" || u.pendingSessID == "" || u.pendingMobile != cc+"-"+m {
+		return errors.New("请先点击获取短信验证码")
+	}
+
+	var loginRes struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}
+	hdrSess, err := u.doApp(ctx, "/app/account/login", map[string]any{
+		"country_code": cc,
+		"mobile":       m,
+		"code":         code,
+		"device_info":  "OpenWrt Router Android 13 OpenWrt",
+	}, u.pendingDeviceID, u.pendingSessID, &loginRes)
+	if err != nil {
+		return errors.New("登录请求失败，请稍后重试")
+	}
+	if loginRes.Status != "ok" {
+		if loginRes.Message != "" {
+			return errors.New(loginRes.Message)
+		}
+		return errors.New("验证码登录失败")
+	}
+
+	sessID := u.pendingSessID
+	if hdrSess != "" {
+		sessID = hdrSess
+	}
+	devID := u.pendingDeviceID
+	if err := u.saveConfigLocked(uuAccountConfig{
+		UUSessID: sessID,
+		DeviceID: devID,
+		RouterSN: sn,
+	}, false); err != nil {
+		return err
+	}
+	u.pendingDeviceID = ""
+	u.pendingSessID = ""
+	u.pendingMobile = ""
+	u.pendingTimes = 0
+
+	return u.ensureSessionLocked(ctx)
+}
+
+// Configure updates or clears the saved NetEase UU session credentials.
+func (u *uuController) Configure(ctx context.Context, in gameAccountInput) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	var cfg uuAccountConfig
+	if !in.Clear {
+		sessID := strings.TrimSpace(in.SessID)
+		if len(sessID) < 8 || len(sessID) > 128 || strings.ContainsAny(sessID, "\r\n\x00 ") {
+			return errors.New("uu_sess_id 格式无效")
+		}
+		sn := strings.TrimSpace(in.RouterSN)
+		if strings.ContainsAny(sn, "\r\n\x00 ") {
+			return errors.New("路由器 SN 格式无效")
+		}
+		cfg = uuAccountConfig{UUSessID: sessID, RouterSN: sn}
+	}
+
+	if err := u.saveConfigLocked(cfg, in.Clear); err != nil {
+		return err
+	}
+	if in.Clear {
+		u.pendingDeviceID = ""
+		u.pendingSessID = ""
+		u.pendingMobile = ""
+		u.pendingTimes = 0
+		return nil
+	}
+	return u.ensureSessionLocked(ctx)
+}
+
+func (u *uuController) doJSON(ctx context.Context, method, path string, body any, uuSessID, sess string, out any) error {
+	var rdr io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rdr = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.baseURL+path, rdr)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("channel", "official")
+	req.Header.Set("client-origin", "3001")
+	req.Header.Set("rn-version", "254")
+	req.Header.Set("systemtype", "android")
+	if uuSessID != "" {
+		req.Header.Set("uu-sess-id", uuSessID)
+		req.Header.Set("ntes-uu", uuSessID)
+	}
+	if sess != "" {
+		req.Header.Set("sess", sess)
+	}
+	resp, err := u.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("uu api %s %s: http %d", method, path, resp.StatusCode)
+	}
+	if out == nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	return json.Unmarshal(raw, out)
+}
+
+func (u *uuController) ensureSessionLocked(ctx context.Context) error {
+	if u.cfg.UUSessID == "" {
+		return errors.New("未配置 uu_sess_id")
+	}
+	if u.sess != "" && u.routerSN != "" {
+		return nil
+	}
+	sn := u.cfg.RouterSN
+	if sn == "" {
+		var res struct {
+			Status  string `json:"status"`
+			Routers []struct {
+				SN     string `json:"sn"`
+				Type   string `json:"type"`
+				Active bool   `json:"active"`
+			} `json:"routers"`
+		}
+		q := "/api/routers/?uu_sess_id=" + url.QueryEscape(u.cfg.UUSessID)
+		if err := u.doJSON(ctx, http.MethodGet, q, nil, u.cfg.UUSessID, "", &res); err != nil {
+			return err
+		}
+		if res.Status != "ok" || len(res.Routers) == 0 {
+			return errors.New("未找到已绑定的路由器")
+		}
+		mac := strings.ToLower(strings.TrimSpace(u.lanMAC()))
+		for _, r := range res.Routers {
+			if mac != "" && strings.HasPrefix(strings.ToLower(r.SN), mac) {
+				sn = r.SN
+				break
+			}
+		}
+		if sn == "" {
+			for _, r := range res.Routers {
+				if r.Type == "openwrt" && r.Active {
+					sn = r.SN
+					break
+				}
+			}
+		}
+		if sn == "" {
+			sn = res.Routers[0].SN
+		}
+	}
+
+	var sessRes struct {
+		Status string `json:"status"`
+		Sess   string `json:"sess"`
+	}
+	if err := u.doJSON(ctx, http.MethodPost, "/api/sess", map[string]string{"type": "openwrt", "sn": sn}, u.cfg.UUSessID, "", &sessRes); err != nil {
+		return err
+	}
+	if sessRes.Status != "ok" || sessRes.Sess == "" {
+		return errors.New("无法创建路由器会话")
+	}
+
+	var loginRes struct {
+		Status string `json:"status"`
+	}
+	if err := u.doJSON(ctx, http.MethodPost, "/api/login-uu-sess", map[string]any{"uu_sess_id": u.cfg.UUSessID, "no_auto_bind": true}, u.cfg.UUSessID, sessRes.Sess, &loginRes); err != nil {
+		return err
+	}
+	if loginRes.Status != "" && loginRes.Status != "ok" {
+		return errors.New("绑定路由器会话失败")
+	}
+
+	u.routerSN = sn
+	u.sess = sessRes.Sess
+	return nil
+}
+
+type uuUserInfoResp struct {
+	Status        string  `json:"status"`
+	VIP           string  `json:"vip"`
+	ExpireTime    float64 `json:"expire_time"`
+	RemainSeconds int64   `json:"remain_seconds"`
+	MaxDevices    int     `json:"max_devices"`
+	MaxRouters    int     `json:"max_routers"`
+	Nickname      string  `json:"nickname"`
+	Mobile        string  `json:"mobile"`
+}
+
+type uuDeviceInfo struct {
+	AccDuration float64 `json:"acc_duration"`
+	AccID       string  `json:"acc_id"`
+	Acced       bool    `json:"acced"`
+	Hostname    string  `json:"hostname"`
+	IP          string  `json:"ip"`
+	MAC         string  `json:"mac"`
+	Type        string  `json:"type"`
+}
+
+type uuDevicesResp struct {
+	Status          string `json:"status"`
+	Online          bool   `json:"online"`
+	Devices         []struct {
+		AccStatus  string       `json:"acc_status"`
+		DeviceInfo uuDeviceInfo `json:"deviceinfo"`
+		Name       string       `json:"name"`
+	} `json:"devices"`
+	GameModeSetting struct {
+		DeviceSetting map[string]struct {
+			AccMode    string `json:"acc_mode"`
+			AreaName   string `json:"area_name"`
+			GameID     string `json:"game_id"`
+			GameName   string `json:"game_name"`
+			ZoneID     string `json:"zone_id"`
+			ZoneName   string `json:"zone_name"`
+			ServerID   string `json:"server_id"`
+			ServerName string `json:"server_name"`
+		} `json:"device_setting"`
+	} `json:"game_mode_setting"`
+}
+
+func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) (uuCatalogCache, error) {
+	if c, ok := u.catalog[platform]; ok && time.Since(c.fetchedAt) < uuCatalogTTL {
+		return c, nil
+	}
+	var resp struct {
+		Status   string                                 `json:"status"`
+		GameList map[string]map[string][]struct {
+			GameID   string `json:"game_id"`
+			GameName string `json:"game_name"`
+		} `json:"gamelist"`
+		ZoneList map[string][]struct {
+			ZoneID   string `json:"zone_id"`
+			ZoneName string `json:"zone_name"`
+		} `json:"zonelist"`
+		ServerList map[string][]struct {
+			ServerID   string `json:"server_id"`
+			ServerName string `json:"server_name"`
+		} `json:"serverlist"`
+	}
+	if err := u.doJSON(ctx, http.MethodGet, "/api/gamelist?platform="+url.QueryEscape(platform), nil, u.cfg.UUSessID, u.sess, &resp); err != nil {
+		return uuCatalogCache{}, err
+	}
+	if resp.Status != "ok" {
+		return uuCatalogCache{}, errors.New("获取游戏列表失败")
+	}
+
+	zoneAuto := make(map[string]bool)
+	serverAuto := make(map[string]bool)
+	for _, zones := range resp.ZoneList {
+		for _, z := range zones {
+			if z.ZoneName == "智能匹配" {
+				zoneAuto[z.ZoneID] = true
+			}
+		}
+	}
+	for _, servers := range resp.ServerList {
+		for _, s := range servers {
+			if s.ServerName == "所有服务器" {
+				serverAuto[s.ServerID] = true
+			}
+		}
+	}
+
+	seenGames := make(map[string]bool)
+	var routes []gameRoute
+	letters := make([]string, 0, len(resp.GameList[platform]))
+	for letter := range resp.GameList[platform] {
+		letters = append(letters, letter)
+	}
+	sort.Strings(letters)
+	for _, letter := range letters {
+		for _, g := range resp.GameList[platform][letter] {
+			if g.GameID == "" || seenGames[g.GameID] {
+				continue
+			}
+			seenGames[g.GameID] = true
+			zones := resp.ZoneList[g.GameID]
+			for _, z := range zones {
+				servers := resp.ServerList[z.ZoneID]
+				if len(servers) == 0 {
+					continue
+				}
+				for _, s := range servers {
+					routes = append(routes, gameRoute{
+						ID:     g.GameID + "|" + z.ZoneID + "|" + s.ServerID,
+						Game:   g.GameName,
+						Region: z.ZoneName,
+						Server: s.ServerName,
+					})
+				}
+			}
+		}
+	}
+
+	c := uuCatalogCache{
+		routes:     routes,
+		zoneAuto:   zoneAuto,
+		serverAuto: serverAuto,
+		fetchedAt:  time.Now(),
+	}
+	u.catalog[platform] = c
+	return c, nil
+}
+
+func uuDeviceKey(info uuDeviceInfo) string {
+	return info.Type + "-" + info.MAC
+}
+
+func uuRevision(key, active, ip string, online bool) string {
+	sum := sha256.Sum256([]byte(key + "|" + active + "|" + ip + "|" + strconv.FormatBool(online)))
+	return hex.EncodeToString(sum[:6])
+}
+
+func (u *uuController) State(ctx context.Context) (gameState, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	if err := u.loadConfigLocked(); err != nil {
+		return gameState{}, err
+	}
+	if u.cfg.UUSessID == "" {
+		return gameState{NeedsAuth: true}, nil
+	}
+	if err := u.ensureSessionLocked(ctx); err != nil {
+		return gameState{}, err
+	}
+
+	var user uuUserInfoResp
+	var devs uuDevicesResp
+	fetch := func() error {
+		if err := u.doJSON(ctx, http.MethodGet, "/api/userinfo", nil, u.cfg.UUSessID, u.sess, &user); err != nil {
+			return err
+		}
+		if user.Status != "ok" {
+			return errors.New("userinfo status not ok")
+		}
+		if err := u.doJSON(ctx, http.MethodGet, "/api/devices/", nil, u.cfg.UUSessID, u.sess, &devs); err != nil {
+			return err
+		}
+		if devs.Status != "ok" {
+			return errors.New("devices status not ok")
+		}
+		return nil
+	}
+	if err := fetch(); err != nil {
+		u.sess = ""
+		if err := u.ensureSessionLocked(ctx); err != nil {
+			return gameState{}, err
+		}
+		if err := fetch(); err != nil {
+			return gameState{}, err
+		}
+	}
+
+	out := make([]gameDevice, 0, len(devs.Devices))
+	for _, d := range devs.Devices {
+		key := uuDeviceKey(d.DeviceInfo)
+		name := d.Name
+		if name == "" {
+			name = d.DeviceInfo.Hostname
+		}
+		active := ""
+		if d.AccStatus == "acced" || d.DeviceInfo.Acced {
+			ds := devs.GameModeSetting.DeviceSetting[key]
+			switch {
+			case ds.AccMode == "game" && ds.GameID != "" && ds.ZoneID != "" && ds.ServerID != "":
+				active = ds.GameID + "|" + ds.ZoneID + "|" + ds.ServerID
+			case ds.AccMode == "area" && ds.AreaName != "":
+				active = "area|" + ds.AreaName
+			default:
+				active = "active"
+			}
+		}
+		var routes []gameRoute
+		if d.DeviceInfo.Type != "" {
+			if cat, err := u.fetchCatalogLocked(ctx, d.DeviceInfo.Type); err == nil {
+				routes = cat.routes
+			}
+		}
+		online := devs.Online
+		out = append(out, gameDevice{
+			ID:       key,
+			Name:     name,
+			IP:       d.DeviceInfo.IP,
+			Online:   online,
+			Active:   active,
+			Revision: uuRevision(key, active, d.DeviceInfo.IP, online),
+			Routes:   routes,
+		})
+	}
+
+	vipActive := strings.EqualFold(user.VIP, "yes") || strings.EqualFold(user.VIP, "true") || user.RemainSeconds > 0
+	return gameState{
+		Devices: out,
+		Limit:   user.MaxDevices,
+		Membership: &gameMembership{
+			Nickname:      user.Nickname,
+			Mobile:        user.Mobile,
+			VIP:           user.VIP,
+			Active:        vipActive,
+			ExpireTime:    int64(user.ExpireTime),
+			RemainSeconds: user.RemainSeconds,
+			MaxDevices:    user.MaxDevices,
+			MaxRouters:    user.MaxRouters,
+		},
+		RouterSN: u.routerSN,
+	}, nil
+}
+
+func (u *uuController) Apply(ctx context.Context, cmd gameCommand) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	if err := u.loadConfigLocked(); err != nil {
+		return err
+	}
+	if err := u.ensureSessionLocked(ctx); err != nil {
+		return err
+	}
+
+	var devs uuDevicesResp
+	if err := u.doJSON(ctx, http.MethodGet, "/api/devices/", nil, u.cfg.UUSessID, u.sess, &devs); err != nil {
+		return err
+	}
+	var targetInfo *uuDeviceInfo
+	var accing bool
+	for _, d := range devs.Devices {
+		if uuDeviceKey(d.DeviceInfo) == cmd.Device {
+			info := d.DeviceInfo
+			targetInfo = &info
+			accing = d.AccStatus == "acced" || d.DeviceInfo.Acced
+			break
+		}
+	}
+	if targetInfo == nil {
+		return errors.New("未找到目标主机")
+	}
+
+	if cmd.Action == "stop" {
+		if err := u.doJSON(ctx, http.MethodPost, "/api/stop-acc", map[string]any{
+			"deviceinfo": targetInfo,
+			"stop_rtmp":  true,
+		}, u.cfg.UUSessID, u.sess, nil); err != nil {
+			return err
+		}
+		for range 12 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(400 * time.Millisecond):
+			}
+			var cur uuDevicesResp
+			if err := u.doJSON(ctx, http.MethodGet, "/api/devices/", nil, u.cfg.UUSessID, u.sess, &cur); err == nil {
+				stopped := true
+				for _, d := range cur.Devices {
+					if uuDeviceKey(d.DeviceInfo) == cmd.Device && (d.AccStatus == "acced" || d.DeviceInfo.Acced) {
+						stopped = false
+					}
+				}
+				if stopped {
+					return nil
+				}
+			}
+		}
+		return nil
+	}
+
+	parts := strings.Split(cmd.Route, "|")
+	if len(parts) != 3 {
+		return errors.New("区服路由无效")
+	}
+	gameID, zoneID, serverID := parts[0], parts[1], parts[2]
+	cat, err := u.fetchCatalogLocked(ctx, targetInfo.Type)
+	if err != nil {
+		return err
+	}
+
+	if cmd.Action == "switch" && accing {
+		if err := u.doJSON(ctx, http.MethodPost, "/api/stop-acc", map[string]any{
+			"deviceinfo": targetInfo,
+			"stop_rtmp":  true,
+		}, u.cfg.UUSessID, u.sess, nil); err != nil {
+			return err
+		}
+	}
+
+	if err := u.doJSON(ctx, http.MethodPost, "/api/acc-mode-setting", map[string]any{
+		"acc_mode": "game",
+		"game_mode_setting": []map[string]any{{
+			"acc_mode":    "game",
+			"game_id":     gameID,
+			"zone_id":     zoneID,
+			"server_id":   serverID,
+			"zone_auto":   cat.zoneAuto[zoneID],
+			"server_auto": cat.serverAuto[serverID],
+			"key_type":    "device",
+			"key":         cmd.Device,
+		}},
+	}, u.cfg.UUSessID, u.sess, nil); err != nil {
+		return err
+	}
+
+	for range 15 {
+		var accRes struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		}
+		if err := u.doJSON(ctx, http.MethodPost, "/api/acc", map[string]any{
+			"enable_stop_acc": true,
+			"deviceinfo":      targetInfo,
+		}, u.cfg.UUSessID, u.sess, &accRes); err != nil {
+			return err
+		}
+		if accRes.Status == "ok" {
+			return nil
+		}
+		if accRes.Status != "stopping" {
+			return fmt.Errorf("uu acc status: %s %s", accRes.Status, accRes.Message)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+	return errors.New("加速启动超时")
+}

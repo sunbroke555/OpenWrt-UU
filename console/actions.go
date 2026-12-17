@@ -42,7 +42,7 @@ func (a *auth) password(ctx context.Context, old, new string) error {
 
 func (a *auth) manage(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
-	if path == "/games" || path == "/game-control" {
+	if path == "/games" || path == "/game-control" || path == "/game-account" {
 		a.games(ctx, w, r)
 		return
 	}

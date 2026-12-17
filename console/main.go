@@ -88,7 +88,7 @@ func field(path, name string) string {
 }
 
 func handler(ip string) http.Handler {
-	a := auth{sessions: make(map[string]session)}
+	a := auth{sessions: make(map[string]session), controller: newUUController()}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")

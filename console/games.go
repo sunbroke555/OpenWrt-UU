@@ -28,9 +28,23 @@ type gameDevice struct {
 	Routes   []gameRoute `json:"routes"`
 }
 
+type gameMembership struct {
+	Nickname      string `json:"nickname,omitempty"`
+	Mobile        string `json:"mobile,omitempty"`
+	VIP           string `json:"vip"`
+	Active        bool   `json:"active"`
+	ExpireTime    int64  `json:"expireTime,omitempty"`
+	RemainSeconds int64  `json:"remainSeconds,omitempty"`
+	MaxDevices    int    `json:"maxDevices,omitempty"`
+	MaxRouters    int    `json:"maxRouters,omitempty"`
+}
+
 type gameState struct {
-	Devices []gameDevice `json:"devices"`
-	Limit   int          `json:"limit"` // zero when unspecified
+	Devices    []gameDevice    `json:"devices"`
+	Limit      int             `json:"limit"` // zero when unspecified
+	Membership *gameMembership `json:"membership,omitempty"`
+	NeedsAuth  bool            `json:"needsAuth,omitempty"`
+	RouterSN   string          `json:"routerSn,omitempty"`
 }
 
 type gameCommand struct {
@@ -40,8 +54,24 @@ type gameCommand struct {
 	Route    string `json:"route"`
 }
 
+type gameAccountInput struct {
+	Action      string `json:"action,omitempty"`
+	CountryCode string `json:"countryCode,omitempty"`
+	Mobile      string `json:"mobile,omitempty"`
+	Code        string `json:"code,omitempty"`
+	SessID      string `json:"sessId,omitempty"`
+	RouterSN    string `json:"routerSn,omitempty"`
+	Clear       bool   `json:"clear,omitempty"`
+}
+
+type gameAccountStore interface {
+	Configure(context.Context, gameAccountInput) error
+	SendSMSCode(ctx context.Context, countryCode, mobile string) error
+	LoginWithSMS(ctx context.Context, countryCode, mobile, code, routerSN string) error
+}
+
 // A controller must operate on exactly one device, honor Revision and never
-// restart the plugin. No provider is installed by the OpenWrt build.
+// restart the plugin.
 type gameController interface {
 	State(context.Context) (gameState, error)
 	Apply(context.Context, gameCommand) error
@@ -100,11 +130,60 @@ func (a *auth) games(ctx context.Context, w http.ResponseWriter, r *http.Request
 		http.Error(w, "尚未接入游戏控制服务", http.StatusServiceUnavailable)
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if r.Method == http.MethodGet && r.URL.Path == "/games" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(gamePage)
+		return
+	}
+	if r.URL.Path == "/game-account" {
+		if r.Method != http.MethodPost {
+			http.Error(w, "操作不支持", 405)
+			return
+		}
+		store, ok := a.controller.(gameAccountStore)
+		if !ok {
+			http.Error(w, "当前服务不支持网页配置账号", 400)
+			return
+		}
+		var in gameAccountInput
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
+			http.Error(w, "账号参数无效", 400)
+			return
+		}
+		if !mutation.TryLock() {
+			http.Error(w, "另有操作正在进行，请稍后刷新", 409)
+			return
+		}
+		defer mutation.Unlock()
+		switch in.Action {
+		case "send-code":
+			if err := store.SendSMSCode(ctx, in.CountryCode, in.Mobile); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			sendJSON(w, map[string]string{"status": "ok"})
+			return
+		case "sms-login":
+			if err := store.LoginWithSMS(ctx, in.CountryCode, in.Mobile, in.Code, in.RouterSN); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+		default:
+			if err := store.Configure(ctx, in); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+		}
+		state, err := a.controller.State(ctx)
+		if err != nil {
+			http.Error(w, "已保存账号配置，但无法读取主机状态", 502)
+			return
+		}
+		sendJSON(w, state)
 		return
 	}
 	if r.URL.Path != "/game-control" {

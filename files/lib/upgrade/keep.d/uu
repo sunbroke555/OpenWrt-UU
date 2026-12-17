@@ -1,3 +1,4 @@
 /etc/uu-console.pem
+/etc/uu-account.json
 /usr/sbin/uu/.sn
 /usr/sbin/uu/.uuplugin_uuid

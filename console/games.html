@@ -53,6 +53,19 @@ select,input{display:block;width:100%;min-width:0}
 #stop{color:#a03324}
 #hint{display:block;margin-top:10px}
 #empty{padding:24px 0}
+.card{background:white;border:1px solid #dfe5ea;border-radius:17px;padding:16px 20px;margin-bottom:16px}
+.vip-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.vip-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.badge{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600;background:#e1f1eb;color:#115645}
+.badge.expired{background:#ffebe7;color:#892c1a}
+#authBox .actions{margin-top:14px;padding-top:14px}
+.row{display:flex;gap:10px;align-items:center}
+.row button{flex-shrink:0;white-space:nowrap}
+.cc{width:84px;flex-shrink:0}
+.primary{background:#176858;border-color:#176858;color:white;font-weight:600}
+.primary:hover:enabled{background:#105447}
+details{margin-top:16px;padding-top:12px;border-top:1px solid #e2e8ec}
+summary{cursor:pointer;color:#526776;font-size:14px;user-select:none}
 @media(max-width:680px){
  main{padding:16px 12px}.heading{margin:18px 3px 12px}h1{font-size:23px}
  #layout{grid-template-columns:minmax(0,1fr);gap:12px}aside{padding:8px}
@@ -66,8 +79,37 @@ select,input{display:block;width:100%;min-width:0}
 <main>
 <header><b>OpenWrt-UU</b><a href="/" id="back">返回控制台</a></header>
 <div id="preview" hidden>交互预览 · 主机、游戏和区服均为示例。操作仅在本页生效，不会连接网易或改变真实设备。</div>
-<div class="line heading"><h1>游戏加速</h1><button id="reload">刷新状态</button></div>
+<div class="line heading"><h1>游戏加速</h1><div class="vip-meta"><button id="acctBtn" hidden>账号设置</button><button id="reload">刷新状态</button></div></div>
 <p role="status" id="feedback" hidden></p>
+<section id="vipBar" class="card" hidden>
+<div class="vip-row">
+<div class="vip-meta"><strong id="vipUser"></strong><span id="vipBadge" class="badge"></span><small id="vipDetail"></small></div>
+<small id="vipQuota"></small>
+</div>
+</section>
+<section id="authBox" class="card" hidden>
+<h2>登录网易 UU 账号</h2>
+<p class="muted" style="margin-top:6px">使用网易 UU 手机号和短信验证码直接登录，登录成功后即可在网页端查看会员状态、选择区服并控制加速。</p>
+<label for="mobileInput">手机号</label>
+<div class="row">
+<input type="text" id="ccInput" class="cc" value="+86" autocomplete="tel-country-code" aria-label="国家区号">
+<input type="tel" id="mobileInput" autocomplete="tel-national" placeholder="输入手机号">
+</div>
+<label for="codeInput">短信验证码</label>
+<div class="row">
+<input type="text" id="codeInput" inputmode="numeric" autocomplete="one-time-code" placeholder="输入短信验证码">
+<button type="button" id="sendCodeBtn">获取验证码</button>
+</div>
+<div class="actions"><button id="clearAcct" hidden>退出登录</button><button id="cancelAcct" hidden>取消</button><button id="smsLoginBtn" class="primary">验证码登录</button></div>
+<details id="manualBox">
+<summary>高级选项：手动填写 uu_sess_id 或指定路由器 SN</summary>
+<label for="sessInput">uu_sess_id</label>
+<input type="password" id="sessInput" autocomplete="off" placeholder="输入 16 位 uu_sess_id">
+<label for="snInput">路由器 SN（可选）</label>
+<input type="text" id="snInput" autocomplete="off" placeholder="留空自动匹配当前 OpenWrt 路由器">
+<div class="actions"><button id="saveAcct" class="primary">使用 uu_sess_id 连接</button></div>
+</details>
+</section>
 <p id="empty">正在加载主机…</p>
 <div id="layout" hidden>
 <aside><div class="line"><h2>主机</h2><small id="quota"></small></div><div id="devices"></div></aside>
@@ -95,6 +137,11 @@ async function exchange(command){
  if(!response.ok)throw Error((await response.text()).trim()||'连接失败，请刷新')
  return response.json()
 }
+async function saveAccount(payload){
+ const response=await fetch('/game-account',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+ if(!response.ok)throw Error((await response.text()).trim()||'保存账号配置失败')
+ return response.json()
+}
 // PREVIEW_ADAPTER
 const current=d=>d.routes.find(r=>r.id===d.active)
 const summary=r=>[r.game,r.region,r.server].join(' · ')
@@ -111,9 +158,35 @@ function note(msg,error=false){
  el('feedback').classList.toggle('error',error)
  el('feedback').textContent=msg
 }
+function renderVip(){
+ const m=model?.membership
+ const needs=Boolean(model?.needsAuth)
+ el('acctBtn').hidden=!model||needs
+ el('clearAcct').hidden=needs
+ el('cancelAcct').hidden=needs
+ if(needs)el('authBox').hidden=false
+ el('vipBar').hidden=!m
+ if(!m)return
+ el('vipUser').textContent=m.nickname||m.mobile||'网易 UU 账号'
+ el('vipBadge').textContent=m.active?'会员有效':'非会员或已过期'
+ el('vipBadge').classList.toggle('expired',!m.active)
+ const parts=[]
+ if(m.expireTime){
+  const d=new Date(m.expireTime)
+  parts.push('到期 '+d.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}))
+ }
+ if(m.remainSeconds>0){
+  const days=Math.floor(m.remainSeconds/86400)
+  const hrs=Math.floor((m.remainSeconds%86400)/3600)
+  parts.push('剩余 '+days+' 天 '+hrs+' 小时')
+ }
+ el('vipDetail').textContent=parts.join(' · ')
+ el('vipQuota').textContent=m.maxDevices?'同时加速上限 '+m.maxDevices+' 台':''
+}
 function render(){
- const entries=model.devices
- el('empty').hidden=entries.length>0
+ renderVip()
+ const entries=model.devices||[]
+ el('empty').hidden=entries.length>0||Boolean(model.needsAuth)
  el('empty').textContent='暂未发现可用主机，请确认主机已联网后刷新。'
  el('layout').hidden=!entries.length
  if(!entries.length){device=null;return}
@@ -215,8 +288,9 @@ async function run(action){
   model=next
   if(!command)choices.clear()
   stale=false
-  if(next.devices.length)select(target||next.devices[0])
+  if(next.devices&&next.devices.length)select(target||next.devices[0])
   else render()
+  if(!next.needsAuth)el('authBox').hidden=true
   note(action?target.name+(action==='stop'?' 已停止加速':' 已更新加速设置'):'')
  }catch(e){
   stale=true
@@ -224,6 +298,95 @@ async function run(action){
   note(e.message||'无法获取状态，请刷新重试',true)
  }finally{busy=false;buttons()}
 }
+let codeWait=0,codeTimer=0
+function updateCodeBtn(){
+ const btn=el('sendCodeBtn')
+ if(codeWait>0){btn.disabled=true;btn.textContent=codeWait+'s 后重发'}
+ else{btn.disabled=busy;btn.textContent='获取验证码'}
+}
+function startCountdown(){
+ codeWait=60
+ updateCodeBtn()
+ clearInterval(codeTimer)
+ codeTimer=setInterval(()=>{
+  codeWait--
+  if(codeWait<=0){codeWait=0;clearInterval(codeTimer)}
+  updateCodeBtn()
+ },1000)
+}
+async function sendSmsCode(){
+ if(busy||codeWait>0)return
+ const countryCode=el('ccInput').value.trim()||'+86'
+ const mobile=el('mobileInput').value.trim()
+ if(!mobile){note('请输入手机号',true);el('mobileInput').focus();return}
+ busy=true
+ buttons()
+ updateCodeBtn()
+ note('正在发送短信验证码…')
+ try{
+  await saveAccount({action:'send-code',countryCode,mobile})
+  startCountdown()
+  note('验证码已发送，请查收短信')
+  el('codeInput').focus()
+ }catch(e){
+  note(e.message||'发送验证码失败',true)
+ }finally{busy=false;buttons();updateCodeBtn()}
+}
+async function submitSmsLogin(){
+ if(busy)return
+ const countryCode=el('ccInput').value.trim()||'+86'
+ const mobile=el('mobileInput').value.trim()
+ const code=el('codeInput').value.trim()
+ const routerSn=el('snInput').value.trim()
+ if(!mobile){note('请输入手机号',true);el('mobileInput').focus();return}
+ if(!code){note('请输入短信验证码',true);el('codeInput').focus();return}
+ busy=true
+ buttons()
+ updateCodeBtn()
+ note('正在登录网易 UU 并连接路由器…')
+ try{
+  const next=await saveAccount({action:'sms-login',countryCode,mobile,code,routerSn})
+  model=next
+  stale=false
+  el('codeInput').value=''
+  el('authBox').hidden=!next.needsAuth
+  if(next.devices&&next.devices.length)select(next.devices[0])
+  else render()
+  note('已登录网易 UU 账号')
+ }catch(e){
+  note(e.message||'验证码登录失败',true)
+ }finally{busy=false;buttons();updateCodeBtn()}
+}
+async function submitAccount(clear){
+ if(busy)return
+ const sessId=el('sessInput').value.trim()
+ const routerSn=el('snInput').value.trim()
+ if(!clear&&!sessId){note('请输入 uu_sess_id',true);return}
+ if(clear&&!confirm('确定退出并清除已保存的 UU 账号凭证？'))return
+ busy=true
+ buttons()
+ updateCodeBtn()
+ note(clear?'正在清除凭证…':'正在验证并连接网易 UU…')
+ try{
+  const next=await saveAccount(clear?{clear:true}:{sessId,routerSn})
+  model=next
+  stale=false
+  el('sessInput').value=''
+  el('authBox').hidden=!next.needsAuth
+  if(next.devices&&next.devices.length)select(next.devices[0])
+  else render()
+  note(clear?'已退出并清除账号凭证':'已连接网易 UU 账号')
+ }catch(e){
+  note(e.message||'账号配置失败',true)
+ }finally{busy=false;buttons();updateCodeBtn()}
+}
+el('acctBtn').onclick=()=>{el('authBox').hidden=!el('authBox').hidden}
+el('cancelAcct').onclick=()=>{el('authBox').hidden=true}
+el('sendCodeBtn').onclick=sendSmsCode
+el('smsLoginBtn').onclick=submitSmsLogin
+el('codeInput').onkeydown=e=>{if(e.key==='Enter')submitSmsLogin()}
+el('saveAcct').onclick=()=>submitAccount(false)
+el('clearAcct').onclick=()=>submitAccount(true)
 el('reload').onclick=()=>run()
 el('apply').onclick=()=>run(device.active?'switch':'start')
 el('stop').onclick=()=>run('stop')
