@@ -134,3 +134,32 @@ func TestUnauthenticatedGamesRedirect(t *testing.T) {
 		t.Fatalf("expected 401 for unauthenticated /game-control, got %d", rec2.Code)
 	}
 }
+
+func TestHTTPRedirectHandler(t *testing.T) {
+	h := httpRedirectHandler("192.0.2.1")
+	cases := []struct {
+		name, host, url string
+		wantCode        int
+		wantLoc         string
+	}{
+		{"root", "192.0.2.1", "http://192.0.2.1/", http.StatusMovedPermanently, "https://192.0.2.1/"},
+		{"explicit port 80", "192.0.2.1:80", "http://192.0.2.1:80/games", http.StatusMovedPermanently, "https://192.0.2.1/games"},
+		{"with query", "192.0.2.1", "http://192.0.2.1/?next=%2Fgames", http.StatusMovedPermanently, "https://192.0.2.1/?next=%2Fgames"},
+		{"double slash path", "192.0.2.1", "http://192.0.2.1//evil.com/x", http.StatusMovedPermanently, "https://192.0.2.1/evil.com/x"},
+		{"foreign host rejected", "evil.example", "http://evil.example/", http.StatusForbidden, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.url, nil)
+			req.Host = tc.host
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("got status %d, want %d", rec.Code, tc.wantCode)
+			}
+			if tc.wantLoc != "" && rec.Header().Get("Location") != tc.wantLoc {
+				t.Fatalf("got Location %q, want %q", rec.Header().Get("Location"), tc.wantLoc)
+			}
+		})
+	}
+}

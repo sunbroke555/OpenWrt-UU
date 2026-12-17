@@ -145,6 +145,7 @@ html[data-rail="collapsed"] .nav-item{justify-content:center;padding:0;min-heigh
 .workspace{flex:1;min-width:0;width:100%;max-width:100%;overflow-x:clip;display:flex;flex-direction:column}
 .topbar{position:sticky;top:0;z-index:15;min-height:var(--topbar-h);padding:8px 24px;display:flex;align-items:center;justify-content:space-between;gap:10px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
 .topbar-left,.topbar-right{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.topbar-left{align-items:baseline}
 .topbar-brand-mobile{display:none;align-items:center;gap:7px;color:var(--fg);text-decoration:none;font-family:var(--font-display);font-weight:600;font-size:15.5px;white-space:nowrap}
 .topbar h1{font-family:var(--font-display);font-size:20px;font-weight:600;line-height:1.15;white-space:nowrap}
 .pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:99px;font-size:12px;line-height:1;font-weight:550;background:var(--secondary);border:1px solid var(--border);color:var(--muted);white-space:nowrap}
@@ -829,7 +830,7 @@ function renderAccQuality(){
  }else{nodeEl.hidden=true}
  const hopsEl=el('accHops')
  const hParts=[]
- if(q?.deviceToRouter>0)hParts.push('主机→路由 '+q.deviceToRouter+' ms')
+ if(q?.deviceToRouter>0)hParts.push(q.deviceToRouter>=2000?'主机→路由 未响应（休眠或禁 Ping）':'主机→路由 '+q.deviceToRouter+' ms')
  if(q?.routerToAcc>0)hParts.push('路由→节点 '+q.routerToAcc+' ms')
  if(q?.accToGame>0)hParts.push('节点→游戏 '+q.accToGame+' ms')
  if(hParts.length){hopsEl.textContent='链路分段：'+hParts.join(' · ');hopsEl.hidden=false}

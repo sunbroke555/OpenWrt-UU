@@ -13,6 +13,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -160,6 +161,29 @@ func handler(ip string) http.Handler {
 	})
 }
 
+func httpRedirectHandler(ip string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != ip && r.Host != ip+":80" {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		target := "https://" + ip + "/"
+		if p := r.URL.EscapedPath(); p != "" {
+			if !strings.HasPrefix(p, "/") {
+				p = "/" + p
+			}
+			for strings.HasPrefix(p, "//") {
+				p = p[1:]
+			}
+			target = "https://" + ip + p
+		}
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusMovedPermanently)
+	})
+}
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "setup" {
 		ip, _ := address("br-lan")
@@ -187,16 +211,24 @@ func main() {
 			log.Fatal(err)
 		}
 		srv := &http.Server{Addr: ip + ":443", Handler: handler(ip), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 80 * time.Second, WriteTimeout: 95 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
+		httpSrv := &http.Server{Addr: ip + ":80", Handler: httpRedirectHandler(ip), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 4096}
 		done := make(chan error, 1)
 		go func() { done <- srv.ListenAndServeTLS("", "") }()
+		go func() {
+			if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("http redirect listener on %s:80 unavailable: %v", ip, err)
+			}
+		}()
 		for {
 			select {
 			case err := <-done:
+				httpSrv.Close()
 				log.Fatal(err)
 			case <-time.After(5 * time.Second):
 			}
 			if current, _ := address("br-lan"); current != ip {
 				srv.Close()
+				httpSrv.Close()
 				break
 			}
 		}
