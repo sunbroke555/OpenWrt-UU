@@ -869,6 +869,32 @@ func (u *uuController) findDeviceLocked(ctx context.Context, deviceID string) (*
 	return nil, false, errors.New("未找到目标主机")
 }
 
+// flexString unmarshals either a JSON string or a JSON number into a string.
+type flexString string
+
+func (f *flexString) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || string(b) == "null" {
+		*f = ""
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*f = flexString(s)
+		return nil
+	}
+	var num json.Number
+	if err := json.Unmarshal(b, &num); err == nil {
+		*f = flexString(num.String())
+		return nil
+	}
+	*f = flexString(string(b))
+	return nil
+}
+
 func parseNodeListRaw(raw []byte) ([]gameAccNode, error) {
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &root); err != nil {
@@ -889,35 +915,41 @@ func parseNodeListRaw(raw []byte) ([]gameAccNode, error) {
 		}
 	}
 	type rawNode struct {
-		ID          string  `json:"id"`
-		NodeID      string  `json:"node_id"`
-		Name        string  `json:"name"`
-		NodeName    string  `json:"node_name"`
-		LineID      string  `json:"line_id"`
-		AccLineID   string  `json:"acc_line_id"`
-		LineName    string  `json:"line_name"`
-		AccLineName string  `json:"acc_line_name"`
-		Latency     int     `json:"latency"`
-		RTT         int     `json:"rtt"`
-		Loss        float64 `json:"loss"`
+		ID          flexString `json:"id"`
+		NodeID      flexString `json:"node_id"`
+		Name        string     `json:"name"`
+		DisplayName string     `json:"display_name"`
+		NodeName    string     `json:"node_name"`
+		LineID      flexString `json:"line_id"`
+		AccLineID   flexString `json:"acc_line_id"`
+		LineName    string     `json:"line_name"`
+		AccLineName string     `json:"acc_line_name"`
+		Latency     int        `json:"latency"`
+		RTT         int        `json:"rtt"`
+		Loss        float64    `json:"loss"`
+		Tags        []string   `json:"tags"`
 		Nodes       []struct {
-			ID       string  `json:"id"`
-			NodeID   string  `json:"node_id"`
-			Name     string  `json:"name"`
-			NodeName string  `json:"node_name"`
-			LineID   string  `json:"line_id"`
-			LineName string  `json:"line_name"`
-			Latency  int     `json:"latency"`
-			RTT      int     `json:"rtt"`
-			Loss     float64 `json:"loss"`
+			ID       flexString `json:"id"`
+			NodeID   flexString `json:"node_id"`
+			Name     string     `json:"name"`
+			NodeName string     `json:"node_name"`
+			LineID   flexString `json:"line_id"`
+			LineName string     `json:"line_name"`
+			Latency  int        `json:"latency"`
+			RTT      int        `json:"rtt"`
+			Loss     float64    `json:"loss"`
 		} `json:"nodes"`
 	}
-	var buckets [][]rawNode
+	type bucketEntry struct {
+		key string
+		arr []rawNode
+	}
+	var buckets []bucketEntry
 	for _, key := range []string{"acc_line_list", "lines", "nodes", "node_list", "data"} {
 		if b, ok := root[key]; ok {
 			var arr []rawNode
 			if json.Unmarshal(b, &arr) == nil && len(arr) > 0 {
-				buckets = append(buckets, arr)
+				buckets = append(buckets, bucketEntry{key: key, arr: arr})
 			} else {
 				var nested map[string]json.RawMessage
 				if json.Unmarshal(b, &nested) == nil {
@@ -925,7 +957,7 @@ func parseNodeListRaw(raw []byte) ([]gameAccNode, error) {
 						if sb, ok := nested[sub]; ok {
 							var sarr []rawNode
 							if json.Unmarshal(sb, &sarr) == nil && len(sarr) > 0 {
-								buckets = append(buckets, sarr)
+								buckets = append(buckets, bucketEntry{key: sub, arr: sarr})
 							}
 						}
 					}
@@ -945,6 +977,9 @@ func parseNodeListRaw(raw []byte) ([]gameAccNode, error) {
 		if n.Name == "" {
 			n.Name = n.ID
 		}
+		if n.Name == "" {
+			n.Name = "专线 #" + n.LineID
+		}
 		dedup := n.ID + "|" + n.LineID
 		if seen[dedup] {
 			return
@@ -952,11 +987,11 @@ func parseNodeListRaw(raw []byte) ([]gameAccNode, error) {
 		seen[dedup] = true
 		out = append(out, n)
 	}
-	for _, arr := range buckets {
-		for _, item := range arr {
-			lineID := item.AccLineID
+	for _, b := range buckets {
+		for _, item := range b.arr {
+			lineID := string(item.AccLineID)
 			if lineID == "" {
-				lineID = item.LineID
+				lineID = string(item.LineID)
 			}
 			lineName := item.AccLineName
 			if lineName == "" {
@@ -964,15 +999,15 @@ func parseNodeListRaw(raw []byte) ([]gameAccNode, error) {
 			}
 			if len(item.Nodes) > 0 {
 				for _, sub := range item.Nodes {
-					nid := sub.NodeID
+					nid := string(sub.NodeID)
 					if nid == "" {
-						nid = sub.ID
+						nid = string(sub.ID)
 					}
 					nname := sub.NodeName
 					if nname == "" {
 						nname = sub.Name
 					}
-					lid := sub.LineID
+					lid := string(sub.LineID)
 					if lid == "" {
 						lid = lineID
 					}
@@ -988,13 +1023,24 @@ func parseNodeListRaw(raw []byte) ([]gameAccNode, error) {
 				}
 				continue
 			}
-			nid := item.NodeID
+			nid := string(item.NodeID)
 			if nid == "" {
-				nid = item.ID
+				nid = string(item.ID)
 			}
 			nname := item.NodeName
 			if nname == "" {
+				nname = item.DisplayName
+			}
+			if nname == "" {
 				nname = item.Name
+			}
+			// NetEase /api/node/list-acc-line returns line objects with integer `id` + `display_name` + `tags`.
+			if (b.key == "acc_line_list" || b.key == "lines") && item.NodeID == "" && lineID == "" && item.ID != "" {
+				lineID = string(item.ID)
+				nid = ""
+			}
+			if lineName == "" && len(item.Tags) > 0 {
+				lineName = strings.Join(item.Tags, " · ")
 			}
 			lat := item.Latency
 			if lat <= 0 {
@@ -1050,12 +1096,22 @@ func (u *uuController) ListNodes(ctx context.Context, deviceID string, refresh b
 		case <-time.After(400 * time.Millisecond):
 		}
 	}
-	var raw json.RawMessage
-	if err := u.doJSON(ctx, http.MethodPost, "/api/node/list-acc-line", map[string]any{
+	reqBody := map[string]any{
 		"deviceinfo": targetInfo,
 		"page":       1,
 		"page_size":  40,
-	}, u.cfg.UUSessID, u.sess, &raw); err != nil {
+	}
+	var detailRaw struct {
+		Status string `json:"status"`
+		Detail struct {
+			AccNode json.RawMessage `json:"acc_node"`
+		} `json:"detail"`
+	}
+	if err := u.doJSON(ctx, http.MethodPost, "/api/acc-detail", map[string]any{"deviceinfo": targetInfo}, u.cfg.UUSessID, u.sess, &detailRaw); err == nil && detailRaw.Status == "ok" && len(detailRaw.Detail.AccNode) > 2 {
+		reqBody["current_acc_node"] = detailRaw.Detail.AccNode
+	}
+	var raw json.RawMessage
+	if err := u.doJSON(ctx, http.MethodPost, "/api/node/list-acc-line", reqBody, u.cfg.UUSessID, u.sess, &raw); err != nil {
 		return nil, errors.New("获取加速节点列表失败")
 	}
 	nodes, err := parseNodeListRaw(raw)
@@ -1110,7 +1166,11 @@ func (u *uuController) SwitchNode(ctx context.Context, deviceID, nodeID, lineID 
 			nodeObj["id"] = nodeID
 		}
 		if lineID != "" {
-			nodeObj["line_id"] = lineID
+			if n, err := strconv.Atoi(lineID); err == nil {
+				nodeObj["line_id"] = n
+			} else {
+				nodeObj["line_id"] = lineID
+			}
 		}
 		accBody["acc_node"] = nodeObj
 	}
@@ -1424,7 +1484,7 @@ type uuUserInfoResp struct {
 
 type uuDeviceInfo struct {
 	AccDuration *float64 `json:"acc_duration,omitempty"`
-	AccID       string   `json:"acc_id"`
+	AccID       string   `json:"acc_id,omitempty"`
 	Acced       bool     `json:"acced"`
 	Hostname    string   `json:"hostname"`
 	IP          string   `json:"ip"`
@@ -1482,16 +1542,16 @@ type uuAccDetailResp struct {
 	Status string `json:"status"`
 	Detail struct {
 		AccNode struct {
-			ID               string  `json:"id"`
-			NodeID           string  `json:"node_id"`
-			LineID           string  `json:"line_id"`
-			Name             string  `json:"name"`
-			LineName         string  `json:"line_name"`
-			DisplayScoreName string  `json:"display_score_name"`
-			Latency          int     `json:"latency"`
-			Router2Acc       int     `json:"router2acc"`
-			Acc2Game         int     `json:"acc2game"`
-			Loss             float64 `json:"loss"`
+			ID               flexString `json:"id"`
+			NodeID           flexString `json:"node_id"`
+			LineID           flexString `json:"line_id"`
+			Name             string     `json:"name"`
+			LineName         string     `json:"line_name"`
+			DisplayScoreName string     `json:"display_score_name"`
+			Latency          int        `json:"latency"`
+			Router2Acc       int        `json:"router2acc"`
+			Acc2Game         int        `json:"acc2game"`
+			Loss             float64    `json:"loss"`
 		} `json:"acc_node"`
 		Latency struct {
 			Display struct {
@@ -1578,13 +1638,13 @@ func (u *uuController) fetchAccDetailLocked(ctx context.Context, info uuDeviceIn
 	if rtt <= 0 && d.AccNode.Name == "" && d.NATType == "" {
 		return nil
 	}
-	nodeID := d.AccNode.NodeID
+	nodeID := string(d.AccNode.NodeID)
 	if nodeID == "" {
-		nodeID = d.AccNode.ID
+		nodeID = string(d.AccNode.ID)
 	}
 	return &gameAccDetail{
 		NodeID:         nodeID,
-		LineID:         d.AccNode.LineID,
+		LineID:         string(d.AccNode.LineID),
 		NodeName:       d.AccNode.Name,
 		LineName:       d.AccNode.LineName,
 		ScoreName:      d.AccNode.DisplayScoreName,
@@ -2106,13 +2166,23 @@ func (u *uuController) Apply(ctx context.Context, cmd gameCommand) error {
 	}
 
 	if cmd.Action == "stop" {
+		var stopRes struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		}
 		if err := u.doJSON(ctx, http.MethodPost, "/api/stop-acc", map[string]any{
 			"deviceinfo": targetInfo,
 			"stop_rtmp":  true,
-		}, u.cfg.UUSessID, u.sess, nil); err != nil {
+		}, u.cfg.UUSessID, u.sess, &stopRes); err != nil {
 			return err
 		}
-		for range 12 {
+		if stopRes.Status != "" && stopRes.Status != "ok" && stopRes.Status != "stopping" {
+			if stopRes.Message != "" {
+				return errors.New(stopRes.Message)
+			}
+			return fmt.Errorf("停止加速失败: %s", stopRes.Status)
+		}
+		for range 25 {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -2131,7 +2201,7 @@ func (u *uuController) Apply(ctx context.Context, cmd gameCommand) error {
 				}
 			}
 		}
-		return nil
+		return errors.New("停止加速超时，请稍后刷新核实")
 	}
 
 	parts := strings.Split(cmd.Route, "|")

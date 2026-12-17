@@ -319,7 +319,7 @@ article.stage{padding:clamp(16px,2.2vw,22px)}
 /* Action Footer */
 .actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
 #apply{flex:1;min-height:40px;font-size:14.5px}
-#stop{min-height:40px;background:var(--danger-soft);border-color:transparent;color:var(--danger-accent);font-weight:600}
+#stop{min-height:40px;background:var(--danger-soft);border-color:color-mix(in srgb,var(--danger-accent) 42%,transparent);color:var(--danger-accent);font-weight:600}
 #stop:hover:enabled{background:var(--danger);color:var(--danger-fg)}
 #hint{display:block;margin-top:8px;font-size:12.5px}
 
@@ -1539,9 +1539,11 @@ function renderNodeList(){
   return
  }
  const curId=device?.accDetail?.nodeId||''
+ const curLineId=device?.accDetail?.lineId||''
  const curName=device?.accDetail?.nodeName||''
+ const curLineName=device?.accDetail?.lineName||''
  box.replaceChildren(...items.map(n=>{
-  const isCur=Boolean((curId&&n.id===curId)||(curName&&n.name===curName))
+  const isCur=Boolean((curId&&n.id&&n.id===curId)||(curLineId&&!n.id&&n.lineId===curLineId)||(curName&&n.name===curName)||(curLineName&&!n.id&&n.name===curLineName))
   const b=document.createElement('button')
   b.type='button'
   b.className='node-item'+(isCur?' is-cur':'')

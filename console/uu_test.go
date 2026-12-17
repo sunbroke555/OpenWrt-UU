@@ -976,7 +976,7 @@ func TestUUNodeSwitchAndDeviceEdit(t *testing.T) {
 				"status": "ok",
 				"detail": map[string]any{
 					"nat_type": "A",
-					"acc_node": map[string]any{"id": "n1", "line_id": "l1", "name": "东京01", "line_name": "华东-东京", "latency": 45},
+					"acc_node": map[string]any{"id": "635e325f966d4e5e1ea1aeee", "line_id": 37, "name": "东京移动6369", "line_name": "华东-日本专线", "latency": 15},
 				},
 			})
 		case "/api/node/acc-line-latency/refresh":
@@ -986,21 +986,8 @@ func TestUUNodeSwitchAndDeviceEdit(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{
 				"status": "ok",
 				"acc_line_list": []map[string]any{
-					{
-						"acc_line_id":   "l2",
-						"acc_line_name": "华南-大阪",
-						"nodes": []map[string]any{
-							{"node_id": "n2", "node_name": "大阪02", "latency": 58, "loss": 0},
-						},
-					},
-					{
-						"acc_line_id":   "l1",
-						"acc_line_name": "华东-东京",
-						"node_id":       "n1",
-						"node_name":     "东京01",
-						"latency":       39,
-						"loss":          0,
-					},
+					{"id": 37, "display_name": "华东-日本专线", "latency": 14, "loss": 0, "tags": []string{}},
+					{"id": 51, "display_name": "华东-日本专线B", "latency": 12, "loss": 0, "tags": []string{"优于当前节点"}},
 				},
 			})
 		case "/api/acc":
@@ -1050,7 +1037,7 @@ func TestUUNodeSwitchAndDeviceEdit(t *testing.T) {
 		t.Fatalf("configure failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 1. List nodes with latency refresh
+	// 1. List nodes with latency refresh (exact NetEase integer line id schema)
 	rec = httptest.NewRecorder()
 	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"list-nodes","device":"switch-aa:00:00:00:00:01","refresh":true}`)))
 	if rec.Code != 200 {
@@ -1060,19 +1047,19 @@ func TestUUNodeSwitchAndDeviceEdit(t *testing.T) {
 		Nodes []gameAccNode `json:"nodes"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &nodeRes)
-	if !refreshedLines || len(nodeRes.Nodes) != 2 || nodeRes.Nodes[0].ID != "n1" || nodeRes.Nodes[0].Latency != 39 || nodeRes.Nodes[1].ID != "n2" {
-		t.Fatalf("unexpected sorted nodes: refreshed=%v nodes=%+v", refreshedLines, nodeRes.Nodes)
+	if !refreshedLines || len(nodeRes.Nodes) != 2 || nodeRes.Nodes[0].LineID != "51" || nodeRes.Nodes[0].Name != "华东-日本专线B" || nodeRes.Nodes[0].Latency != 12 || nodeRes.Nodes[1].LineID != "37" {
+		t.Fatalf("unexpected sorted lines: refreshed=%v nodes=%+v", refreshedLines, nodeRes.Nodes)
 	}
 
-	// 2. Switch to specific manual node
+	// 2. Switch to specific acceleration line (integer line_id: 51)
 	rec = httptest.NewRecorder()
-	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"switch-node","device":"switch-aa:00:00:00:00:01","nodeId":"n2","lineId":"l2"}`)))
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"switch-node","device":"switch-aa:00:00:00:00:01","lineId":"51"}`)))
 	if rec.Code != 200 {
 		t.Fatalf("switch-node failed: %d %s", rec.Code, rec.Body.String())
 	}
 	accNode, ok := lastAccReq["acc_node"].(map[string]any)
-	if !ok || accNode["id"] != "n2" || accNode["line_id"] != "l2" {
-		t.Fatalf("expected acc_node={id:n2,line_id:l2}, got %+v", lastAccReq)
+	if !ok || accNode["line_id"] != float64(51) {
+		t.Fatalf("expected acc_node={line_id:51}, got %+v", lastAccReq)
 	}
 
 	// 3. Switch back to auto node
