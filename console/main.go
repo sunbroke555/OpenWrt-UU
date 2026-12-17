@@ -149,6 +149,10 @@ func handler(ip string) http.Handler {
 			return
 		}
 		if !ok {
+			if r.Method == http.MethodGet && path == "/games" {
+				http.Redirect(w, r, "/?next=/games", http.StatusSeeOther)
+				return
+			}
 			http.Error(w, "请重新登录", 401)
 			return
 		}

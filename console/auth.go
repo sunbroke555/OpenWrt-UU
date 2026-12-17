@@ -26,8 +26,10 @@ func token(n int) string {
 	return hex.EncodeToString(b)
 }
 
+var shadowPath = "/etc/shadow"
+
 func shadow() (string, error) {
-	b, err := os.ReadFile("/etc/shadow")
+	b, err := os.ReadFile(shadowPath)
 	if err != nil {
 		return "", err
 	}

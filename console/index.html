@@ -967,6 +967,10 @@ async function refresh(){
   el('submit').textContent=setup?'设置密码并登录':'登录'
   return
  }
+ if(d.gameControl&&new URLSearchParams(location.search).get('next')==='/games'){
+  location.replace('/games')
+  return
+ }
  for(const id of ['lan','wan','sn','logs'])el(id).textContent=d[id]||'—'
  el('firmware').textContent='OpenWrt '+d.firmware
  el('version').textContent='网易 UU · '+d.version

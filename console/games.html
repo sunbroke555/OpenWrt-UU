@@ -688,11 +688,13 @@ const PLATFORM_LABELS={switch:'Switch',switch2:'Switch 2',switch_cn:'国行 Swit
 async function exchange(command,signal){
  const opts=command?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command),signal}:{cache:'no-store',signal}
  const response=await fetch('/game-control',opts)
+ if(response.status===401){location.href='/?next=/games';throw Error('会话已过期，正在前往登录页…')}
  if(!response.ok)throw Error((await response.text()).trim()||'连接失败，请刷新')
  return response.json()
 }
 async function saveAccount(payload){
  const response=await fetch('/game-account',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+ if(response.status===401){location.href='/?next=/games';throw Error('会话已过期，正在前往登录页…')}
  if(!response.ok)throw Error((await response.text()).trim()||'保存账号配置失败')
  return response.json()
 }

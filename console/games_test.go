@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -103,5 +105,32 @@ func TestGameControlUnavailable(t *testing.T) {
 	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodGet, "/games", nil))
 	if rec.Code != 200 || strings.Contains(rec.Body.String(), "mockDevice") {
 		t.Fatal("unexpected preview transport")
+	}
+}
+
+func TestUnauthenticatedGamesRedirect(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "shadow")
+	if err := os.WriteFile(tmp, []byte("root:$6$test:0:0:99999:7:::\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	orig := shadowPath
+	shadowPath = tmp
+	t.Cleanup(func() { shadowPath = orig })
+
+	h := handler("192.0.2.1")
+	req := httptest.NewRequest(http.MethodGet, "https://192.0.2.1/games", nil)
+	req.Host = "192.0.2.1"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/?next=/games" {
+		t.Fatalf("expected 303 redirect to /?next=/games, got %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "https://192.0.2.1/game-control", nil)
+	req2.Host = "192.0.2.1"
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /game-control, got %d", rec2.Code)
 	}
 }
