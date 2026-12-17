@@ -20,7 +20,7 @@ const demo={limit:2,routerSn:'openwrt-main',refreshInterval:30,
  routers:[{sn:'openwrt-main',name:'OpenWrt 主路由',type:'openwrt',version:'v14.14.4',active:true,current:true},{sn:'openwrt-study',name:'书房旁路由',type:'openwrt',version:'v14.14.4',active:true,current:false}],
  membership:{nickname:'UU玩家',vip:'yes',active:true,expireTime:1817263343000,remainSeconds:19775441,maxDevices:2,maxAutoAcc:2},
  devices:[
-  mockDevice('sw','Switch',10,['斯普拉遁 涂击队','马力欧卡丁车 8 豪华版','集合啦！动物森友会','任天堂明星大乱斗'],'sw-0-0',true,{accDuration:4325,hasDuration:true,autoAcc:true,favorite:true}),
+  mockDevice('sw','Switch',10,['斯普拉遁 涂击队','马力欧卡丁车 8 豪华版','集合啦！动物森友会','任天堂明星大乱斗'],'sw-0-0',true,{accDuration:4325,hasDuration:true,autoAcc:true,favorite:true,accDetail:{nodeName:'日本东京01',lineName:'华东-东京专线',scoreName:'最优',rtt:42,loss:0,natType:'A',deviceToRouter:2,routerToAcc:18,accToGame:22}}),
   mockDevice('ps','PlayStation 5',11,['怪物猎人 荒野','街头霸王 6','艾尔登法环']),
   mockDevice('xb','Xbox Series X',12,['极限竞速 地平线 5','光环 无限']),
   mockDevice('deck','Steam Deck',13,['星露谷物语'], '',false)
@@ -37,6 +37,9 @@ saveAccount=async payload=>{
  }else if(payload?.action==='switch-router'){
   demo.routerSn=payload.routerSn
   for(const r of demo.routers)r.current=r.sn===demo.routerSn
+ }else if(payload?.action==='refresh-latency'){
+  const d=demo.devices.find(x=>x.id===payload.device)
+  if(d&&d.accDetail)d.accDetail.rtt=38+Math.floor(Math.random()*8)
  }
  return JSON.parse(JSON.stringify(demo))
 }

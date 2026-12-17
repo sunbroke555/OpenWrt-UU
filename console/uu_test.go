@@ -652,3 +652,111 @@ func TestUUDurationMissingVsExplicitZero(t *testing.T) {
 		t.Fatalf("wire JSON for missing duration must not set hasDuration:true: %s", rawMissing)
 	}
 }
+
+func TestUUAccDetailAndAreaDisplay(t *testing.T) {
+	if got := uuAreaDisplay("na"); got != "美国" {
+		t.Fatalf("expected na -> 美国, got %q", got)
+	}
+	if got := uuAreaDisplay("jp"); got != "日本" {
+		t.Fatalf("expected jp -> 日本, got %q", got)
+	}
+
+	refreshed := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/routers/":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status":  "ok",
+				"routers": []map[string]any{{"sn": "aa:bb:cc:dd:ee:ff.1", "type": "openwrt", "active": true}},
+			})
+		case "/api/sess":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "sess": "s1"})
+		case "/api/login-uu-sess":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/userinfo":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "vip": "vip", "remain_seconds": 86400, "max_devices": 2})
+		case "/api/status", "/api/devicesetting/all-devices":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/devices/":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"online": true,
+				"devices": []map[string]any{{
+					"acc_status": "acced",
+					"name":       "Switch",
+					"deviceinfo": map[string]any{"acc_duration": 6400, "acced": true, "hostname": "192.168.0.158", "ip": "192.168.0.158", "mac": "aa:00:00:00:00:01", "type": "switch"},
+				}},
+				"game_mode_setting": map[string]any{
+					"device_setting": map[string]any{
+						"switch-aa:00:00:00:00:01": map[string]any{"acc_mode": "area", "area_name": "na"},
+					},
+				},
+			})
+		case "/api/acc-detail":
+			rtt := 165
+			if refreshed {
+				rtt = 148
+			}
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"detail": map[string]any{
+					"nat_type": "A",
+					"acc_node": map[string]any{
+						"name": "北美移动690", "line_name": "华东-美西专线", "display_score_name": "最优",
+						"latency": 144, "router2acc": 17, "acc2game": 127, "loss": 0,
+					},
+					"latency": map[string]any{
+						"display":       map[string]any{"rtt": rtt, "loss": 0},
+						"device2router": map[string]any{"rtt": 22543},
+						"router2acc":    map[string]any{"rtt": 16196},
+						"acc2game":      map[string]any{"rtt": 127000},
+					},
+				},
+			})
+		case "/api/node/latency/refresh":
+			refreshed = true
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/gamelist":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u := newUUController()
+	u.baseURL = srv.URL
+	u.configPath = filepath.Join(t.TempDir(), "uu-account.json")
+	u.lanMAC = func() string { return "aa:bb:cc:dd:ee:ff" }
+	u.lanOnline = func(_ context.Context, _ []uuDeviceInfo) (map[string]bool, bool) {
+		return map[string]bool{"switch-aa:00:00:00:00:01": true}, true
+	}
+	a := auth{controller: u}
+
+	rec := httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"sessId":"1234567890abcdef"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("configure failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var got gameState
+	json.Unmarshal(rec.Body.Bytes(), &got)
+	d := got.Devices[0]
+	if d.ActiveRoute == nil || d.ActiveRoute.Region != "美国" {
+		t.Fatalf("expected area na -> 美国, got %+v", d.ActiveRoute)
+	}
+	if d.AccDetail == nil || d.AccDetail.RTT != 165 || d.AccDetail.NATType != "A" || d.AccDetail.NodeName != "北美移动690" || d.AccDetail.DeviceToRouter != 23 || d.AccDetail.RouterToAcc != 16 || d.AccDetail.AccToGame != 127 {
+		t.Fatalf("unexpected AccDetail: %+v", d.AccDetail)
+	}
+
+	// Trigger refresh-latency
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-account", strings.NewReader(`{"action":"refresh-latency","device":"switch-aa:00:00:00:00:01"}`)))
+	if rec.Code != 200 {
+		t.Fatalf("refresh-latency failed: %d %s", rec.Code, rec.Body.String())
+	}
+	got = gameState{}
+	json.Unmarshal(rec.Body.Bytes(), &got)
+	if !refreshed || got.Devices[0].AccDetail == nil || got.Devices[0].AccDetail.RTT != 148 {
+		t.Fatalf("expected refreshed RTT=148, got %+v", got.Devices[0].AccDetail)
+	}
+}

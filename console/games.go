@@ -18,21 +18,34 @@ type gameRoute struct {
 	Server string `json:"server"`
 }
 
+type gameAccDetail struct {
+	NodeName       string  `json:"nodeName,omitempty"`
+	LineName       string  `json:"lineName,omitempty"`
+	ScoreName      string  `json:"scoreName,omitempty"`
+	RTT            int     `json:"rtt"`
+	Loss           float64 `json:"loss"`
+	NATType        string  `json:"natType,omitempty"`
+	DeviceToRouter int     `json:"deviceToRouter,omitempty"`
+	RouterToAcc    int     `json:"routerToAcc,omitempty"`
+	AccToGame      int     `json:"accToGame,omitempty"`
+}
+
 type gameDevice struct {
-	ID            string      `json:"id"`
-	Name          string      `json:"name"`
-	IP            string      `json:"ip"`
-	Online        bool        `json:"online"`
-	OnlineUnknown bool        `json:"onlineUnknown,omitempty"`
-	Active        string      `json:"active"` // empty only when idle
-	ActiveRoute   *gameRoute  `json:"activeRoute,omitempty"`
-	AccDuration   int64       `json:"accDuration"`
-	HasDuration   bool        `json:"hasDuration,omitempty"`
-	AutoAcc       bool        `json:"autoAcc,omitempty"`
-	Favorite      bool        `json:"favorite,omitempty"`
-	RoutesError   bool        `json:"routesError,omitempty"`
-	Revision      string      `json:"revision"`
-	Routes        []gameRoute `json:"routes"`
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	IP            string         `json:"ip"`
+	Online        bool           `json:"online"`
+	OnlineUnknown bool           `json:"onlineUnknown,omitempty"`
+	Active        string         `json:"active"` // empty only when idle
+	ActiveRoute   *gameRoute     `json:"activeRoute,omitempty"`
+	AccDetail     *gameAccDetail `json:"accDetail,omitempty"`
+	AccDuration   int64          `json:"accDuration"`
+	HasDuration   bool           `json:"hasDuration,omitempty"`
+	AutoAcc       bool           `json:"autoAcc,omitempty"`
+	Favorite      bool           `json:"favorite,omitempty"`
+	RoutesError   bool           `json:"routesError,omitempty"`
+	Revision      string         `json:"revision"`
+	Routes        []gameRoute    `json:"routes"`
 }
 
 type gameRouter struct {
@@ -93,6 +106,7 @@ type gameAccountStore interface {
 	SwitchRouter(ctx context.Context, routerSN string) error
 	SetAutoAcc(ctx context.Context, deviceID string, enabled bool) error
 	SetFavorite(ctx context.Context, deviceID string, enabled bool) error
+	RefreshLatency(ctx context.Context, deviceID string) error
 }
 
 // A controller must operate on exactly one device, honor Revision and never
@@ -243,6 +257,18 @@ func (a *auth) games(ctx context.Context, w http.ResponseWriter, r *http.Request
 			}
 			if err != nil || !confirmed {
 				http.Error(w, "尚未确认本地置顶状态变化，请稍后刷新", 502)
+				return
+			}
+			sendJSON(w, state)
+			return
+		case "refresh-latency":
+			if err := store.RefreshLatency(ctx, in.Device); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			state, err := a.controller.State(ctx)
+			if err != nil {
+				http.Error(w, "已触发测速，但无法读取最新延迟状态", 502)
 				return
 			}
 			sendJSON(w, state)

@@ -45,6 +45,11 @@ article{padding:clamp(18px,3vw,30px)}
 #current{border-left:3px solid #16836d;padding:8px 13px;background:#f0f7f5;margin-top:16px;overflow-wrap:anywhere}
 #current small{display:block;margin-bottom:3px}
 #duration{display:block;margin-top:4px;color:#115645;font:13px/1.4 ui-monospace,monospace}
+#accQuality{margin-top:10px;padding-top:10px;border-top:1px solid #d7e8e2;display:grid;gap:4px}
+#accQuality .q-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#accMetrics{font:600 13px/1.4 ui-monospace,monospace;color:#0e5847}
+#accNode,#accHops{font-size:12px;color:#45606e}
+#pingNodeBtn{padding:4px 10px;font-size:12px;border-radius:7px}
 .dev-opts{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding:10px 13px;border:1px solid #e2e8ec;border-radius:11px;background:#fafbfc}
 .toggle-wrap{display:grid;gap:3px}
 .toggle{display:inline-flex;align-items:center;gap:8px;margin:0;font-weight:500;font-size:14px;cursor:pointer}
@@ -142,7 +147,12 @@ summary{cursor:pointer;color:#526776;font-size:14px;user-select:none}
 <div id="missingNotice" hidden></div>
 <div id="detailBody">
 <div class="line"><h2 id="name"></h2><small id="ip"></small></div>
-<div id="current"><small>当前加速</small><strong id="playing"></strong><small id="duration" hidden></small></div>
+<div id="current"><small>当前加速</small><strong id="playing"></strong><small id="duration" hidden></small>
+<div id="accQuality" hidden>
+<div class="q-row"><span id="accMetrics"></span><button type="button" id="pingNodeBtn">刷新测速</button></div>
+<div id="accNode" hidden></div>
+<div id="accHops" hidden></div>
+</div></div>
 <div class="dev-opts">
 <div class="toggle-wrap">
 <label class="toggle"><input type="checkbox" id="autoAccChk"><span>开机自动加速（云端）</span></label>
@@ -205,6 +215,32 @@ function formatDuration(sec){
  if(h>0)return h+'小时 '+m+'分 '+r+'秒'
  if(m>0)return m+'分 '+r+'秒'
  return r+'秒'
+}
+function renderAccQuality(){
+ const box=el('accQuality')
+ if(!device||!device.active){box.hidden=true;return}
+ box.hidden=false
+ const q=device.accDetail
+ const mParts=[]
+ if(q){
+  if(q.rtt>0)mParts.push('延迟 '+q.rtt+' ms')
+  if(typeof q.loss==='number'&&Number.isFinite(q.loss))mParts.push('丢包 '+q.loss+'%')
+  if(q.natType)mParts.push('NAT '+q.natType)
+ }
+ el('accMetrics').textContent=mParts.length?mParts.join(' · '):'加速链路延迟暂不可用'
+ const nodeEl=el('accNode')
+ if(q&&(q.nodeName||q.lineName)){
+  const sub=[q.lineName,q.scoreName].filter(Boolean).join(' · ')
+  nodeEl.textContent='节点 '+(q.nodeName||'未知')+(sub?'（'+sub+'）':'')
+  nodeEl.hidden=false
+ }else{nodeEl.hidden=true}
+ const hopsEl=el('accHops')
+ const hParts=[]
+ if(q?.deviceToRouter>0)hParts.push('主机→路由 '+q.deviceToRouter+' ms')
+ if(q?.routerToAcc>0)hParts.push('路由→节点 '+q.routerToAcc+' ms')
+ if(q?.accToGame>0)hParts.push('节点→游戏 '+q.accToGame+' ms')
+ if(hParts.length){hopsEl.textContent='链路分段：'+hParts.join(' · ');hopsEl.hidden=false}
+ else{hopsEl.hidden=true}
 }
 function updateDuration(){
  const box=el('duration')
@@ -351,6 +387,7 @@ function render(){
  const active=current(device)
  el('playing').textContent=active?summary(active):device.active?'加速中，当前区服信息暂不可用':device.onlineUnknown?(device.online?'未开启（远端在线状态未核实）':'未开启（远端在线状态未核实，无 IP）'):device.online?'未开启':'设备离线'
  updateDuration()
+ renderAccQuality()
  el('autoAccChk').checked=Boolean(device.autoAcc)
  el('favBtn').textContent=device.favorite?'★ 取消本地置顶':'☆ 本地置顶'
  el('favBtn').classList.toggle('starred',Boolean(device.favorite))
@@ -417,6 +454,7 @@ function buttons(){
   el('apply').disabled=true
   el('autoAccChk').disabled=true
   el('favBtn').disabled=true
+  el('pingNodeBtn').disabled=true
   return
  }
  const listRoutes=deviceRoutes(device)
@@ -427,6 +465,7 @@ function buttons(){
  el('autoAccHint').hidden=!autoFull
  if(autoFull)el('autoAccHint').textContent='已达自动加速上限（'+autoAccUsed()+'/'+maxAuto+'），请先关闭其他设备的自动加速'
  el('favBtn').disabled=busy||stale
+ el('pingNodeBtn').disabled=busy||stale||!device.active
  const same=Boolean(route&&route.id===device.active)
  const visible=Boolean(route&&route.game.toLowerCase().includes(el('search').value.trim().toLowerCase()))
  el('stop').hidden=!device.active
@@ -773,6 +812,28 @@ async function switchRouter(){
   note((e.message||'切换路由器失败')+'，当前路由器待确认，请刷新核实',true,'stale-error')
  }finally{if(myEpoch===epoch){busy=false;buttons();if(model&&!model.needsAuth)scheduleSync()}}
 }
+async function refreshLatency(){
+ if(busy||stale||!device||!device.active)return
+ invalidatePolls()
+ const myEpoch=epoch
+ busy=true
+ buttons()
+ note('正在探测 UU 加速链路延迟…')
+ try{
+  const next=await saveAccount({action:'refresh-latency',device:device.id})
+  if(myEpoch!==epoch)return
+  applyState(next,{preserveUi:true})
+  note('已完成加速链路测速')
+ }catch(e){
+  if(myEpoch!==epoch)return
+  stale=true
+  syncFailed=true
+  updateSyncStamp()
+  updateDuration()
+  buttons()
+  note((e.message||'测速失败')+'，状态待确认，请刷新核实',true,'stale-error')
+ }finally{if(myEpoch===epoch){busy=false;buttons();if(model&&!model.needsAuth)scheduleSync()}}
+}
 el('acctBtn').onclick=()=>{
  el('authBox').hidden=!el('authBox').hidden
  if(!el('authBox').hidden)cancelPoll()
@@ -786,6 +847,7 @@ el('saveAcct').onclick=()=>submitAccount(false)
 el('clearAcct').onclick=()=>submitAccount(true)
 el('autoAccChk').onchange=toggleAutoAcc
 el('favBtn').onclick=toggleFavorite
+el('pingNodeBtn').onclick=refreshLatency
 el('routerSelect').onchange=switchRouter
 el('tabAll').onclick=()=>{favOnly=false;render()}
 el('tabFav').onclick=()=>{favOnly=true;render()}

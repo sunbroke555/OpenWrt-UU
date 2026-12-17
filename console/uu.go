@@ -786,6 +786,37 @@ func (u *uuController) SetFavorite(ctx context.Context, deviceID string, enabled
 	return nil
 }
 
+// RefreshLatency triggers uuplugin node latency measurement via /api/node/latency/refresh.
+func (u *uuController) RefreshLatency(ctx context.Context, _ string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if err := u.loadConfigLocked(); err != nil {
+		return err
+	}
+	if err := u.ensureSessionLocked(ctx); err != nil {
+		return err
+	}
+	var res struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}
+	if err := u.doJSON(ctx, http.MethodPost, "/api/node/latency/refresh", nil, u.cfg.UUSessID, u.sess, &res); err != nil {
+		return errors.New("触发加速链路测速失败")
+	}
+	if res.Status != "" && res.Status != "ok" {
+		if res.Message != "" {
+			return errors.New(res.Message)
+		}
+		return errors.New("触发加速链路测速失败")
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(500 * time.Millisecond):
+	}
+	return nil
+}
+
 // Configure updates or clears the saved NetEase UU session credentials.
 func (u *uuController) Configure(ctx context.Context, in gameAccountInput) error {
 	u.mu.Lock()
@@ -1019,6 +1050,116 @@ type uuAllDevicesResp struct {
 	} `json:"all_devices"`
 }
 
+type uuAccDetailResp struct {
+	Status string `json:"status"`
+	Detail struct {
+		AccNode struct {
+			Name             string  `json:"name"`
+			LineName         string  `json:"line_name"`
+			DisplayScoreName string  `json:"display_score_name"`
+			Latency          int     `json:"latency"`
+			Router2Acc       int     `json:"router2acc"`
+			Acc2Game         int     `json:"acc2game"`
+			Loss             float64 `json:"loss"`
+		} `json:"acc_node"`
+		Latency struct {
+			Display struct {
+				RTT  int     `json:"rtt"`
+				Loss float64 `json:"loss"`
+			} `json:"display"`
+			Device2Router struct {
+				RTT int `json:"rtt"`
+			} `json:"device2router"`
+			Router2Acc struct {
+				RTT int `json:"rtt"`
+			} `json:"router2acc"`
+			Acc2Game struct {
+				RTT int `json:"rtt"`
+			} `json:"acc2game"`
+		} `json:"latency"`
+		NATType string `json:"nat_type"`
+	} `json:"detail"`
+}
+
+func uuAreaDisplay(code string) string {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "auto":
+		return "自动"
+	case "hk":
+		return "中国香港"
+	case "jp":
+		return "日本"
+	case "na":
+		return "美国"
+	case "global":
+		return "全球联机"
+	case "eu":
+		return "欧洲"
+	case "kr":
+		return "韩国"
+	case "sg":
+		return "新加坡"
+	case "sea":
+		return "东南亚"
+	case "au":
+		return "澳大利亚"
+	case "ru":
+		return "俄罗斯"
+	case "tw":
+		return "中国台湾"
+	case "cn":
+		return "大陆"
+	default:
+		return code
+	}
+}
+
+func uuUsToMs(v int) int {
+	if v <= 0 {
+		return 0
+	}
+	return (v + 500) / 1000
+}
+
+func (u *uuController) fetchAccDetailLocked(ctx context.Context, info uuDeviceInfo) *gameAccDetail {
+	var resp uuAccDetailResp
+	if err := u.doJSON(ctx, http.MethodPost, "/api/acc-detail", map[string]any{
+		"deviceinfo": info,
+	}, u.cfg.UUSessID, u.sess, &resp); err != nil || resp.Status != "ok" {
+		return nil
+	}
+	d := resp.Detail
+	rtt := d.Latency.Display.RTT
+	loss := d.Latency.Display.Loss
+	if rtt <= 0 && d.AccNode.Latency > 0 {
+		rtt = d.AccNode.Latency
+		loss = d.AccNode.Loss
+	}
+	d2r := uuUsToMs(d.Latency.Device2Router.RTT)
+	r2a := uuUsToMs(d.Latency.Router2Acc.RTT)
+	if r2a <= 0 {
+		r2a = d.AccNode.Router2Acc
+	}
+	a2g := uuUsToMs(d.Latency.Acc2Game.RTT)
+	if a2g <= 0 {
+		a2g = d.AccNode.Acc2Game
+	}
+	if rtt <= 0 && d.AccNode.Name == "" && d.NATType == "" {
+		return nil
+	}
+	return &gameAccDetail{
+		NodeName:       d.AccNode.Name,
+		LineName:       d.AccNode.LineName,
+		ScoreName:      d.AccNode.DisplayScoreName,
+		RTT:            rtt,
+		Loss:           loss,
+		NATType:        d.NATType,
+		DeviceToRouter: d2r,
+		RouterToAcc:    r2a,
+		AccToGame:      a2g,
+	}
+}
+
 func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) (uuCatalogCache, error) {
 	if c, ok := u.catalog[platform]; ok && time.Since(c.fetchedAt) < uuCatalogTTL {
 		return c, nil
@@ -1209,6 +1350,7 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 		accing := d.AccStatus == "acced" || d.DeviceInfo.Acced
 		active := ""
 		var activeRoute *gameRoute
+		var accDetail *gameAccDetail
 		var accDuration int64
 		hasDuration := false
 		if accing {
@@ -1229,7 +1371,7 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 				activeRoute = &gameRoute{
 					ID:     active,
 					Game:   "全区服加速",
-					Region: ds.AreaName,
+					Region: uuAreaDisplay(ds.AreaName),
 				}
 			default:
 				active = "active"
@@ -1241,6 +1383,7 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 				accDuration = int64(*d.AccPeriod)
 				hasDuration = true
 			}
+			accDetail = u.fetchAccDetailLocked(ctx, d.DeviceInfo)
 		}
 
 		routes := make([]gameRoute, 0)
@@ -1290,6 +1433,7 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 			OnlineUnknown: onlineUnknown,
 			Active:        active,
 			ActiveRoute:   activeRoute,
+			AccDetail:     accDetail,
 			AccDuration:   accDuration,
 			HasDuration:   hasDuration,
 			AutoAcc:       autoAcc,
