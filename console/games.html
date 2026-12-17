@@ -173,7 +173,10 @@ html[data-rail="collapsed"] .nav-item{justify-content:center;padding:0;min-heigh
 #routerWrap label{margin:0;font-size:12px;color:var(--muted);white-space:nowrap}
 #routerSelect{width:auto;min-width:190px;max-width:100%;min-height:32px;padding:4px 10px;font-size:13px}
 
-/* Account Box */
+/* Account Box & Modal */
+#authBox{max-width:560px;width:100%;margin:6px auto}
+#authBox.is-modal{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:45;width:min(540px,calc(100vw - 24px));max-height:calc(100dvh - 32px);overflow-y:auto;margin:0;background:var(--popover);border-color:var(--border-strong);box-shadow:0 24px 64px rgb(0 0 0 / 48%)}
+.modal-backdrop{position:fixed;inset:0;z-index:40;background:rgb(0 0 0 / 54%);backdrop-filter:blur(4px)}
 #authBox h2{font-family:var(--font-display);font-size:20px;font-weight:600}
 #authBox .actions{margin-top:16px;padding-top:14px}
 .auth-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
@@ -446,7 +449,8 @@ article.stage{padding:clamp(16px,2.2vw,22px)}
     </div>
    </section>
 
-   <section id="authBox" class="card" hidden>
+   <div id="authBackdrop" class="modal-backdrop" hidden></div>
+   <section id="authBox" class="card" role="dialog" aria-labelledby="authTitle" hidden>
     <h2 id="authTitle">登录网易 UU 账号</h2>
     <div id="acctSignedIn" class="acct-status" hidden>
      <span>当前已登录：<strong id="acctCurrentUser"></strong> <small id="acctCurrentMeta"></small></span>
@@ -839,6 +843,18 @@ function updateSyncStamp(){
  s.classList.toggle('failed',syncFailed)
  s.hidden=false
 }
+function syncAuthModal(){
+ const open=!el('authBox').hidden
+ const modal=Boolean(model&&!model.needsAuth&&open)
+ el('authBox').classList.toggle('is-modal',modal)
+ el('authBackdrop').hidden=!modal
+}
+function closeAuthBox(){
+ if(!model||model.needsAuth)return
+ el('authBox').hidden=true
+ syncAuthModal()
+ scheduleSync()
+}
 function renderVip(){
  const m=model?.membership
  const needs=Boolean(model?.needsAuth)
@@ -851,6 +867,7 @@ function renderVip(){
  el('authDesc').textContent=loggedIn?'当前已登录，无需重复验证。如需切换其他网易 UU 账号，输入新手机号获取验证码即可覆盖当前登录。':'使用网易 UU 手机号和短信验证码直接登录，登录成功后即可在网页端查看会员状态、选择区服并控制加速。'
  el('smsLoginBtn').textContent=loggedIn?'切换账号':'验证码登录'
  if(needs)el('authBox').hidden=false
+ syncAuthModal()
  el('vipBar').hidden=!m
  updateSyncStamp()
  if(!m)return
@@ -1734,11 +1751,15 @@ el('refreshNodesBtn').onclick=()=>loadNodes(true)
 el('autoNodeBtn').onclick=()=>chooseAccNode(null,true)
 el('nodeSearch').oninput=renderNodeList
 el('acctBtn').onclick=()=>{
- el('authBox').hidden=!el('authBox').hidden
- if(!el('authBox').hidden)cancelPoll()
+ const opening=el('authBox').hidden
+ el('authBox').hidden=!opening
+ syncAuthModal()
+ if(opening)cancelPoll()
  else scheduleSync()
 }
-el('cancelAcct').onclick=()=>{el('authBox').hidden=true;scheduleSync()}
+el('cancelAcct').onclick=closeAuthBox
+el('authBackdrop').onclick=closeAuthBox
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!el('authBox').hidden)closeAuthBox()})
 el('sendCodeBtn').onclick=sendSmsCode
 el('smsLoginBtn').onclick=submitSmsLogin
 el('codeInput').onkeydown=e=>{if(e.key==='Enter')submitSmsLogin()}
