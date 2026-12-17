@@ -760,3 +760,76 @@ func TestUUAccDetailAndAreaDisplay(t *testing.T) {
 		t.Fatalf("expected refreshed RTT=148, got %+v", got.Devices[0].AccDetail)
 	}
 }
+
+func TestUUGameMetaAndIconSanitization(t *testing.T) {
+	if got := sanitizeUUIconURL("https://uu.fp.ps.netease.com/file/abc.png?fop=imageView/1/w/144/h/144"); got == "" {
+		t.Fatal("expected valid uu.fp.ps.netease.com icon URL to pass")
+	}
+	if got := sanitizeUUIconURL("https://uum.fp.ps.netease.com/file/abc.png"); got == "" {
+		t.Fatal("expected valid uum.fp.ps.netease.com icon URL to pass")
+	}
+	for _, bad := range []string{
+		"http://uu.fp.ps.netease.com/file/abc.png",
+		"https://evil.example.com/file/abc.png",
+		"javascript:alert(1)",
+		"https://user:pass@uu.fp.ps.netease.com/file/abc.png",
+	} {
+		if got := sanitizeUUIconURL(bad); got != "" {
+			t.Fatalf("expected %q to be rejected, got %q", bad, got)
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/gamelist":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"gamelist": map[string]any{
+					"switch": map[string]any{
+						"S": []map[string]any{{
+							"game_id":           "g1",
+							"game_name":         "斯普拉遁 3",
+							"icon_url":          "https://uu.fp.ps.netease.com/file/splat3.png?fop=imageView/1/w/144/h/144/q/99",
+							"is_hot":            true,
+							"router_hot_weight": 95,
+							"search_string":     "Splatoon 3;splt3",
+						}},
+						"B": []map[string]any{{
+							"game_id":       "g2",
+							"game_name":     "恶意测试",
+							"icon_url":      "https://evil.example.com/x.png",
+							"is_hot":        true,
+							"search_string": "BadIcon",
+						}},
+					},
+				},
+				"zonelist": map[string]any{
+					"g1": []map[string]any{{"zone_id": "z1", "zone_name": "日本"}},
+					"g2": []map[string]any{{"zone_id": "z2", "zone_name": "日本"}},
+				},
+				"serverlist": map[string]any{
+					"z1": []map[string]any{{"server_id": "s1", "server_name": "东京"}},
+					"z2": []map[string]any{{"server_id": "s2", "server_name": "东京"}},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u := newUUController()
+	u.baseURL = srv.URL
+	cat, err := u.fetchCatalogLocked(t.Context(), "switch")
+	if err != nil {
+		t.Fatalf("fetchCatalogLocked failed: %v", err)
+	}
+	m1 := cat.meta["斯普拉遁 3"]
+	if m1.Icon == "" || m1.Letter != "S" || m1.Hot != 95 || !strings.Contains(m1.Search, "splatoon 3") {
+		t.Fatalf("unexpected gameMeta for 斯普拉遁 3: %+v", m1)
+	}
+	m2 := cat.meta["恶意测试"]
+	if m2.Icon != "" || m2.Letter != "B" || m2.Hot != 1 {
+		t.Fatalf("unexpected gameMeta for 恶意测试: %+v", m2)
+	}
+}

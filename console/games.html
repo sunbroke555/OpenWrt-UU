@@ -1,181 +1,607 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>游戏加速 · OpenWrt-UU</title>
+<script>
+(()=>{try{const t=localStorage.getItem('uu_theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;if(localStorage.getItem('uu_rail')==='1')document.documentElement.dataset.rail='collapsed'}catch{}})()
+</script>
 <style>
+:root,[data-theme="dark"]{
+ color-scheme:dark;
+ --bg:#191817;
+ --surface:#242321;
+ --popover:#2a2926;
+ --secondary:#2c2b28;
+ --accent:#34322e;
+ --fg:#f0eee6;
+ --muted:#a9a598;
+ --primary:#d97757;
+ --primary-hover:#e28666;
+ --primary-fg:#1f1410;
+ --primary-accent:#e8916f;
+ --primary-soft:#3a2a22;
+ --success:#6f8a4a;
+ --success-accent:#a3b97f;
+ --success-soft:#2a3022;
+ --warning:#a8743f;
+ --warning-accent:#dcae86;
+ --warning-soft:#33291f;
+ --danger:#c4483b;
+ --danger-fg:#fff8f5;
+ --danger-accent:#ec8676;
+ --danger-soft:#3a221e;
+ --info:#4f7fae;
+ --info-accent:#8fb4dc;
+ --info-soft:#222c36;
+ --border:rgb(240 238 230 / 9%);
+ --border-strong:rgb(240 238 230 / 16%);
+ --ring:#e8916f;
+ --shadow-sm:0 1px 2px rgb(0 0 0 / 28%);
+}
+[data-theme="light"]{
+ color-scheme:light;
+ --bg:#f5f3ec;
+ --surface:#fbfaf6;
+ --popover:#fffefb;
+ --secondary:#efece3;
+ --accent:#e8e4d8;
+ --fg:#1f1e1b;
+ --muted:#67645b;
+ --primary:#b9583a;
+ --primary-hover:#a64b2f;
+ --primary-fg:#ffffff;
+ --primary-accent:#a3492b;
+ --primary-soft:#f6e4da;
+ --success:#5a7436;
+ --success-accent:#435c23;
+ --success-soft:#e6ead9;
+ --warning:#8f5c28;
+ --warning-accent:#7a471e;
+ --warning-soft:#f3e6d6;
+ --danger:#a83a2c;
+ --danger-fg:#ffffff;
+ --danger-accent:#962f22;
+ --danger-soft:#f6e0da;
+ --info:#33669a;
+ --info-accent:#2b5888;
+ --info-soft:#e0e9f2;
+ --border:rgb(31 30 27 / 9%);
+ --border-strong:rgb(31 30 27 / 17%);
+ --ring:#b9583a;
+ --shadow-sm:0 1px 2px rgb(31 30 27 / 5%);
+}
+:root{
+ --font-sans:-apple-system,BlinkMacSystemFont,'PingFang SC','Helvetica Neue','Microsoft YaHei',sans-serif;
+ --font-display:'Iowan Old Style','Palatino','Songti SC',Georgia,serif;
+ --font-mono:ui-monospace,'SFMono-Regular',Menlo,Monaco,Consolas,monospace;
+ --radius-sm:8px;
+ --radius-md:10px;
+ --radius-lg:14px;
+ --radius-xl:18px;
+ --rail-w:232px;
+ --rail-cw:68px;
+ --topbar-h:58px;
+ --ease:cubic-bezier(.22,1,.36,1);
+}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-body{margin:0;color:#192632;background:#f4f6f8;font:15px/1.55 system-ui,sans-serif}
-main{max-width:1000px;padding:30px 22px;margin:auto}
-header,.line,.actions{display:flex;align-items:center;justify-content:space-between;gap:12px}
-header{padding:0 0 22px;border-bottom:1px solid #d9e0e6}
-header b{font-size:18px;letter-spacing:-.5px}
-header a{color:#176858;text-underline-offset:4px}
-h1,h2,p{margin:0}
-h1{font-size:27px;letter-spacing:-.8px}
-h2{font-size:18px}
-small,.muted{color:#526776;font-size:13px;overflow-wrap:anywhere}
-#preview,#feedback{margin-top:16px;padding:11px 15px;border-radius:9px;color:#714d18;background:#fff0d5;font-size:14px}
-#feedback{position:sticky;top:8px;z-index:2;margin-bottom:12px;background:#e1f1eb;color:#115645}
-#feedback.error{background:#ffebe7;color:#892c1a}
-.heading{margin:26px 0 18px}
-button,input,select{font:inherit;color:inherit;background:white;padding:10px 13px;border-radius:9px;border:1px solid #cdd7df}
-button,select{cursor:pointer}
-button:hover:enabled{background:#f1f7f6;border-color:#92b6ad}
-button:disabled{opacity:.5;cursor:not-allowed}
-:focus-visible{outline:3px solid #198573;outline-offset:2px}
-#reload{font-size:14px;padding:8px 14px}
-#layout{display:grid;grid-template-columns:minmax(230px,32%) minmax(0,1fr);align-items:start;gap:18px}
-aside,article{background:white;border:1px solid #dfe5ea;border-radius:17px;min-width:0}
-aside{padding:12px}aside .line{padding:9px 9px 10px}
-.tabs{display:flex;gap:6px;padding:0 9px 12px}
-.tabs button{flex:1;padding:6px 10px;font-size:13px;border-color:#dfe5ea}
-.tabs button[aria-pressed=true]{background:#e7f5f0;border-color:#84bfaf;color:#0c5b4c;font-weight:600}
-#devices{display:grid;gap:6px}
-#devices button{display:grid;gap:4px;text-align:left;padding:14px;border-color:transparent;overflow-wrap:anywhere}
-#devices button[aria-pressed=true]{background:#e7f5f0;border-color:#84bfaf}
-#devices strong{font-size:16px}
-#devices .active{color:#10634e}
-#devices small:first-of-type,#ip{font:13px/1.5 ui-monospace,monospace}
-.empty-filter{padding:14px 10px;color:#526776;font-size:13px}
-article{padding:clamp(18px,3vw,30px)}
-#missingNotice{padding:18px 16px;border-radius:12px;background:#fff6e4;color:#714d18;font-size:14px}
-#name{font-size:22px;overflow-wrap:anywhere}
-#current{border-left:3px solid #16836d;padding:8px 13px;background:#f0f7f5;margin-top:16px;overflow-wrap:anywhere}
-#current small{display:block;margin-bottom:3px}
-#duration{display:block;margin-top:4px;color:#115645;font:13px/1.4 ui-monospace,monospace}
-#accQuality{margin-top:10px;padding-top:10px;border-top:1px solid #d7e8e2;display:grid;gap:4px}
-#accQuality .q-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-#accMetrics{font:600 13px/1.4 ui-monospace,monospace;color:#0e5847}
-#accNode,#accHops{font-size:12px;color:#45606e}
-#pingNodeBtn{padding:4px 10px;font-size:12px;border-radius:7px}
-.dev-opts{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding:10px 13px;border:1px solid #e2e8ec;border-radius:11px;background:#fafbfc}
-.toggle-wrap{display:grid;gap:3px}
-.toggle{display:inline-flex;align-items:center;gap:8px;margin:0;font-weight:500;font-size:14px;cursor:pointer}
-.toggle input{width:17px;height:17px;margin:0;padding:0;accent-color:#176858;cursor:pointer}
-.toggle input:disabled{cursor:not-allowed}
-#favBtn{padding:6px 12px;font-size:13px}
-#favBtn.starred{background:#fff7df;border-color:#e2c36b;color:#7a5308}
-label{display:block;font-weight:600;font-size:14px;margin:18px 0 7px}
-select,input{display:block;width:100%;min-width:0}
-#list{overflow-y:auto;max-height:194px;margin-top:8px;padding:3px;display:grid;gap:4px}
-#list button{display:flex;text-align:left;justify-content:space-between;gap:12px;align-items:center;padding:9px 11px;border-color:transparent;overflow-wrap:anywhere}
-#list button[aria-pressed=true]{color:#0c5b4c;font-weight:600;background:#e7f5f0}
-#list span{font-size:12px;flex-shrink:0}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.grid>div{min-width:0}
-.actions{margin-top:23px;border-top:1px solid #e2e8ec;padding-top:20px;flex-wrap:wrap}
-#apply{background:#176858;border-color:#176858;color:white;font-weight:600;flex:1}
-#apply:hover:enabled{background:#105447}
-#stop{color:#a03324}
-#hint{display:block;margin-top:10px}
-#empty{padding:24px 0}
-.card{background:white;border:1px solid #dfe5ea;border-radius:17px;padding:16px 20px;margin-bottom:16px}
-.vip-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.vip-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.badge{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600;background:#e1f1eb;color:#115645}
-.badge.expired{background:#ffebe7;color:#892c1a}
-#routerWrap{display:flex;align-items:center;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid #e9eef2;flex-wrap:wrap}
-#routerWrap label{margin:0;font-size:13px;color:#526776}
-#routerSelect{width:auto;min-width:220px;max-width:100%;padding:6px 10px;font-size:14px}
-#authBox .actions{margin-top:14px;padding-top:14px}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--fg);font:14px/1.55 var(--font-sans);-webkit-font-smoothing:antialiased}
+h1,h2,h3,p{margin:0}
+:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.sr-select{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.num{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+small,.muted{color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
+
+/* Buttons & Inputs */
+button,input,select{font:inherit;color:var(--fg);border-radius:var(--radius-md);transition:background-color .16s var(--ease),border-color .16s var(--ease),color .16s var(--ease),opacity .16s var(--ease)}
+button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:7px 14px;background:var(--secondary);border:1px solid var(--border-strong);cursor:pointer;font-weight:500}
+button:hover:enabled{background:var(--accent)}
+button:disabled{opacity:.48;cursor:not-allowed}
+button.primary,#apply{background:var(--primary);border-color:var(--primary);color:var(--primary-fg);font-weight:600}
+button.primary:hover:enabled,#apply:hover:enabled{background:var(--primary-hover);border-color:var(--primary-hover)}
+button.icon-btn{width:38px;height:38px;padding:0;background:transparent;border:1px solid transparent;color:var(--muted)}
+button.icon-btn:hover:enabled{background:var(--accent);color:var(--fg)}
+input,select{display:block;width:100%;min-width:0;min-height:40px;padding:8px 12px;background:var(--bg);border:1px solid var(--border-strong)}
+input:focus,select:focus{outline:none;border-color:var(--primary-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 22%,transparent)}
+label{display:block;font-weight:550;font-size:13px;color:var(--fg);margin:14px 0 6px}
+
+/* Shared ConfigFlow App Shell */
+.app-shell{display:flex;min-height:100dvh}
+.rail{position:sticky;top:0;height:100dvh;width:var(--rail-w);flex-shrink:0;display:flex;flex-direction:column;padding:12px;background:var(--surface);border-right:1px solid var(--border);transition:width .18s var(--ease);z-index:20}
+html[data-rail="collapsed"] .rail{width:var(--rail-cw)}
+.rail-head{display:flex;align-items:center;gap:8px;margin-bottom:14px;min-height:44px}
+html[data-rail="collapsed"] .rail-head{flex-direction:column;gap:6px}
+.brand{display:flex;align-items:center;gap:10px;min-width:0;flex:1;color:var(--fg);text-decoration:none;padding:4px}
+html[data-rail="collapsed"] .brand{flex:0;justify-content:center}
+.brand-mark{width:30px;height:30px;flex-shrink:0}
+.brand-text{min-width:0;line-height:1.1}
+.brand-name{display:block;font-family:var(--font-display);font-size:18px;font-weight:600;white-space:nowrap}
+.brand-tag{display:block;font:500 9.5px/1 var(--font-mono);letter-spacing:.15em;text-transform:uppercase;color:var(--muted);margin-top:4px;white-space:nowrap}
+html[data-rail="collapsed"] .brand-text,html[data-rail="collapsed"] .nav-label,html[data-rail="collapsed"] .rail-group-text,html[data-rail="collapsed"] .nav-badge{display:none}
+.rail-nav{flex:1;display:flex;flex-direction:column;gap:2px;overflow-y:auto;padding:2px 0}
+.rail-group{display:flex;align-items:center;gap:8px;margin:14px 0 6px;padding:0 10px;font:500 10px/1 var(--font-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.rail-group:first-child{margin-top:2px}
+.rail-group .dot{width:6px;height:6px;border-radius:50%;flex-shrink:0}
+.rail-group .dot.primary{background:var(--primary-accent)}
+.rail-group .dot.info{background:var(--info-accent)}
+.rail-group .dot.muted{background:var(--muted)}
+.rail-group .line{height:1px;flex:1;background:var(--border)}
+html[data-rail="collapsed"] .rail-group{justify-content:center;padding:0;margin:10px 8px;height:1px;background:var(--border)}
+html[data-rail="collapsed"] .rail-group .dot,html[data-rail="collapsed"] .rail-group .line{display:none}
+.nav-item{position:relative;display:flex;align-items:center;gap:10px;min-height:40px;padding:0 11px;border-radius:var(--radius-md);border:1px solid transparent;background:transparent;color:var(--muted);text-decoration:none;font-size:13.5px;font-weight:500;width:100%;justify-content:flex-start}
+html[data-rail="collapsed"] .nav-item{justify-content:center;padding:0;min-height:44px}
+.nav-item:hover{background:var(--accent);color:var(--fg)}
+.nav-item.active{background:var(--secondary);border-color:var(--border-strong);color:var(--fg);font-weight:600}
+.nav-item.active::before{content:"";position:absolute;left:-1px;top:50%;transform:translateY(-50%);width:3px;height:20px;border-radius:0 99px 99px 0;background:var(--primary-accent)}
+.nav-item.active svg{color:var(--primary-accent)}
+.nav-item svg{width:17px;height:17px;flex-shrink:0}
+.nav-badge{margin-left:auto;padding:1px 7px;border-radius:99px;font:600 10.5px/1.4 var(--font-mono);background:var(--primary-soft);color:var(--primary-accent)}
+
+/* Workspace & Topbar */
+.workspace{flex:1;min-width:0;width:100%;max-width:100%;overflow-x:clip;display:flex;flex-direction:column}
+.topbar{position:sticky;top:0;z-index:15;min-height:var(--topbar-h);padding:8px 24px;display:flex;align-items:center;justify-content:space-between;gap:10px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topbar-left,.topbar-right{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.topbar-brand-mobile{display:none;align-items:center;gap:7px;color:var(--fg);text-decoration:none;font-family:var(--font-display);font-weight:600;font-size:15.5px;white-space:nowrap}
+.topbar h1{font-family:var(--font-display);font-size:20px;font-weight:600;white-space:nowrap}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:550;background:var(--secondary);border:1px solid var(--border);color:var(--muted);white-space:nowrap}
+#syncInfo.failed{background:var(--danger-soft);border-color:transparent;color:var(--danger-accent)}
+#reload,#acctBtn{min-height:34px;padding:5px 12px;font-size:13px}
+.content{width:100%;max-width:1120px;margin:0 auto;padding:16px 24px 32px;display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.content>*{min-width:0}
+
+/* Banners */
+#preview,#feedback{padding:11px 15px;border-radius:var(--radius-lg);font-size:13.5px;border:1px solid transparent;overflow-wrap:anywhere}
+#preview{background:var(--warning-soft);color:var(--warning-accent);border-color:color-mix(in srgb,var(--warning-accent) 28%,transparent)}
+#feedback{position:sticky;top:66px;z-index:12;background:var(--success-soft);color:var(--success-accent);border-color:color-mix(in srgb,var(--success-accent) 28%,transparent)}
+#feedback.error{background:var(--danger-soft);color:var(--danger-accent);border-color:color-mix(in srgb,var(--danger-accent) 30%,transparent)}
+
+/* Cards */
+.card,aside.dev-rail,article.stage{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-xl);box-shadow:var(--shadow-sm);min-width:0}
+.card{padding:16px 20px}
+.line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+
+/* VIP & Router Bar */
+#vipBar{padding:11px 18px}
+.vip-row{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap}
+.vip-meta{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;min-width:0}
+.vip-right{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-width:0}
+#vipUser{font-size:14px;font-weight:600}
+.badge{display:inline-flex;align-items:center;padding:2px 9px;border-radius:99px;font-size:11.5px;font-weight:600;background:var(--success-soft);color:var(--success-accent)}
+.badge.expired{background:var(--danger-soft);color:var(--danger-accent)}
+#routerWrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+#routerWrap label{margin:0;font-size:12px;color:var(--muted);white-space:nowrap}
+#routerSelect{width:auto;min-width:190px;max-width:100%;min-height:32px;padding:4px 10px;font-size:13px}
+
+/* Account Box */
+#authBox h2{font-family:var(--font-display);font-size:20px;font-weight:600}
+#authBox .actions{margin-top:16px;padding-top:14px}
 .row{display:flex;gap:10px;align-items:center}
-.row button{flex-shrink:0;white-space:nowrap}
-.cc{width:84px;flex-shrink:0}
-.primary{background:#176858;border-color:#176858;color:white;font-weight:600}
-.primary:hover:enabled{background:#105447}
-details{margin-top:16px;padding-top:12px;border-top:1px solid #e2e8ec}
-summary{cursor:pointer;color:#526776;font-size:14px;user-select:none}
-@media(max-width:680px){
- main{padding:16px 12px}.heading{margin:18px 3px 12px}h1{font-size:23px}
- #layout{grid-template-columns:minmax(0,1fr);gap:12px}aside{padding:8px}
- #devices{display:flex;overflow-x:auto;padding:3px}
- #devices button{flex:0 0 146px;padding:10px;font-size:14px}
- #devices strong{font-size:15px}aside .line{padding:5px 7px}
- #devices small:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:124px}
- .actions{gap:8px}.grid{gap:8px}select,input{font-size:16px;padding:9px}
- #routerSelect{width:100%}
+.row button{flex-shrink:0;white-space:nowrap;min-height:40px}
+.cc{width:82px;flex-shrink:0}
+details{margin-top:16px;padding-top:12px;border-top:1px solid var(--border)}
+summary{cursor:pointer;color:var(--muted);font-size:13px;font-weight:550;user-select:none}
+summary:hover{color:var(--fg)}
+
+/* Main Device + Stage Grid */
+#empty{padding:36px 20px;text-align:center;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-xl)}
+#layout{display:grid;grid-template-columns:minmax(248px,290px) minmax(0,1fr);align-items:start;gap:18px}
+
+/* Left Device Rail */
+aside.dev-rail{padding:14px}
+aside.dev-rail .rail-title{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 10px}
+aside.dev-rail h2{font-family:var(--font-display);font-size:17px;font-weight:600}
+#quota{font:600 12px/1 var(--font-mono);color:var(--primary-accent);padding:4px 8px;border-radius:99px;background:var(--primary-soft)}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;border-radius:var(--radius-md);background:var(--bg);border:1px solid var(--border);margin-bottom:10px}
+.tabs button{min-height:32px;padding:4px 8px;font-size:12.5px;border:0;background:transparent;color:var(--muted);border-radius:7px}
+.tabs button[aria-pressed=true]{background:var(--secondary);color:var(--fg);font-weight:600;box-shadow:var(--shadow-sm)}
+#devices{display:grid;gap:6px}
+#devices button{position:relative;display:grid;gap:3px;text-align:left;justify-content:stretch;padding:12px 13px;border:1px solid transparent;background:transparent;border-radius:var(--radius-lg);overflow-wrap:anywhere}
+#devices button:hover:enabled{background:var(--secondary)}
+#devices button[aria-pressed=true]{background:var(--secondary);border-color:color-mix(in srgb,var(--primary-accent) 45%,var(--border-strong))}
+#devices button[aria-pressed=true]::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:0 99px 99px 0;background:var(--primary-accent)}
+.dev-head{display:flex;align-items:center;gap:7px;min-width:0}
+.dev-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;background:var(--muted)}
+.dev-dot.acc{background:var(--primary-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--primary-accent) 22%,transparent)}
+.dev-dot.on{background:var(--success-accent)}
+.dev-dot.unk{background:var(--warning-accent)}
+#devices strong{font-size:14.5px;font-weight:600;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#devices .dev-ip,#ip{font:12.5px/1.4 var(--font-mono);color:var(--muted)}
+#devices .dev-desc{font-size:12.5px;color:var(--muted)}
+#devices .dev-desc.active{color:var(--primary-accent);font-weight:550}
+.empty-filter{padding:16px 10px;color:var(--muted);font-size:13px;text-align:center}
+
+/* Right Active Device Stage */
+article.stage{padding:clamp(16px,2.2vw,22px)}
+#missingNotice{padding:18px 16px;border-radius:var(--radius-lg);background:var(--warning-soft);color:var(--warning-accent);font-size:13.5px;border:1px solid color-mix(in srgb,var(--warning-accent) 28%,transparent)}
+.stage-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#name{font-family:var(--font-display);font-size:22px;font-weight:600;line-height:1.15;overflow-wrap:anywhere}
+.stage-id{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:2px}
+.stage-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* Active Status Hero */
+#current{margin-top:12px;padding:12px 15px;border-radius:var(--radius-lg);background:var(--secondary);border:1px solid var(--border);border-left:3px solid var(--muted);overflow-wrap:anywhere}
+#current.is-active{background:color-mix(in srgb,var(--primary-soft) 55%,var(--secondary));border-color:color-mix(in srgb,var(--primary-accent) 25%,var(--border));border-left-color:var(--primary-accent)}
+.cur-hero{display:flex;align-items:center;gap:12px;min-width:0}
+.cur-main{flex:1;min-width:0}
+#curIcon{width:44px;height:44px;border-radius:11px;flex-shrink:0;overflow:hidden;display:grid;place-items:center;background:var(--accent);border:1px solid var(--border-strong);font:600 17px/1 var(--font-display);color:var(--primary-accent)}
+#curIcon img{width:100%;height:100%;object-fit:cover;display:block}
+.cur-top{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#current .cur-label{font-size:11.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+#current.is-active .cur-label{color:var(--primary-accent)}
+#playing{display:block;margin-top:3px;font-size:15.5px;font-weight:600;color:var(--fg)}
+#duration{display:inline-block;margin-top:2px;color:var(--success-accent);font:500 12.5px/1.4 var(--font-mono)}
+#accQuality{margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:grid;gap:4px}
+#accQuality .q-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#accMetrics{font:600 13px/1.45 var(--font-mono);color:var(--fg)}
+#accNode,#accHops{font-size:12px;color:var(--muted)}
+#accHops{font-family:var(--font-mono)}
+#pingNodeBtn{min-height:28px;padding:3px 10px;font-size:12px;border-radius:var(--radius-sm)}
+
+/* Device Options Bar */
+.dev-opts{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;margin-top:10px;padding:8px 13px;border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--bg)}
+.toggle-wrap{display:grid;gap:3px}
+.toggle{display:inline-flex;align-items:center;gap:9px;margin:0;font-weight:500;font-size:13.5px;cursor:pointer;color:var(--fg)}
+.toggle input{width:17px;height:17px;min-height:17px;margin:0;padding:0;accent-color:var(--primary);cursor:pointer}
+.toggle input:disabled{cursor:not-allowed}
+#favBtn{min-height:32px;padding:4px 12px;font-size:12.5px}
+#favBtn.starred{background:var(--warning-soft);border-color:color-mix(in srgb,var(--warning-accent) 45%,transparent);color:var(--warning-accent)}
+
+/* Redesigned Game & Route Picker */
+.picker-section{margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}
+.picker-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:7px}
+.picker-head label{margin:0;font-size:13.5px;font-weight:600}
+.picker-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#jumpActiveBtn{min-height:26px;padding:2px 9px;font-size:12px;border-radius:99px;background:var(--primary-soft);border-color:transparent;color:var(--primary-accent)}
+#jumpActiveBtn:hover:enabled{background:var(--primary);color:var(--primary-fg)}
+.search-wrap{position:relative;display:flex;align-items:center}
+.search-icon{position:absolute;left:12px;width:16px;height:16px;color:var(--muted);pointer-events:none}
+#search{padding-left:36px;padding-right:36px;min-height:38px}
+#clearSearch{position:absolute;right:6px;width:28px;height:28px;min-height:28px;padding:0;border:0;background:transparent;color:var(--muted);border-radius:99px;font-size:16px;line-height:1}
+#clearSearch:hover:enabled{background:var(--accent);color:var(--fg)}
+
+.letter-bar{display:flex;align-items:center;gap:4px;overflow-x:auto;padding:7px 0 2px;scrollbar-width:none}
+.letter-bar::-webkit-scrollbar{display:none}
+.letter-bar button{min-height:25px;min-width:26px;padding:2px 8px;font:500 12px/1 var(--font-mono);border-radius:99px;border:1px solid var(--border);background:transparent;color:var(--muted);flex-shrink:0}
+.letter-bar button:hover:enabled{background:var(--accent);color:var(--fg)}
+.letter-bar button[aria-pressed=true]{background:var(--primary-soft);border-color:color-mix(in srgb,var(--primary-accent) 40%,transparent);color:var(--primary-accent);font-weight:600}
+
+#list{overflow-y:auto;max-height:244px;margin-top:7px;padding:6px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;border-radius:var(--radius-lg);background:var(--bg);border:1px solid var(--border)}
+#list button{display:flex;text-align:left;justify-content:space-between;gap:10px;align-items:center;min-height:48px;padding:6px 9px;border:1px solid transparent;background:var(--surface);border-radius:var(--radius-md);overflow-wrap:anywhere;content-visibility:auto;contain-intrinsic-size:auto 48px}
+#list button:hover:enabled{background:var(--secondary);border-color:var(--border-strong)}
+#list button[aria-pressed=true]{background:var(--primary-soft);border-color:color-mix(in srgb,var(--primary-accent) 48%,transparent);color:var(--fg);font-weight:600}
+.g-left{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
+.g-icon{width:34px;height:34px;border-radius:8px;flex-shrink:0;overflow:hidden;display:grid;place-items:center;background:var(--secondary);border:1px solid var(--border);font:600 13.5px/1 var(--font-display);color:var(--primary-accent)}
+.g-icon img{width:100%;height:100%;object-fit:cover;display:block}
+.g-name{font-size:13.5px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#list .g-tag{font-size:11px;padding:1px 7px;border-radius:99px;flex-shrink:0;font-weight:600}
+#list .g-tag.picked{background:var(--primary);color:var(--primary-fg)}
+#list .g-tag.live{background:var(--success-soft);color:var(--success-accent)}
+.list-empty{grid-column:1/-1;padding:20px 14px;text-align:center;color:var(--muted);font-size:13px}
+
+/* Region & Server Choice Chips */
+.route-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}
+.route-grid>div{min-width:0}
+.route-grid label{margin:0 0 6px;font-size:13px}
+.chip-group{display:flex;flex-wrap:wrap;gap:6px}
+.chip-group button{min-height:32px;padding:4px 11px;font-size:12.5px;border-radius:99px;background:var(--bg);border:1px solid var(--border-strong);color:var(--muted)}
+.chip-group button:hover:enabled{background:var(--secondary);color:var(--fg)}
+.chip-group button[aria-pressed=true]{background:var(--primary-soft);border-color:var(--primary-accent);color:var(--primary-accent);font-weight:600}
+
+/* Action Footer */
+.actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
+#apply{flex:1;min-height:40px;font-size:14.5px}
+#stop{min-height:40px;background:var(--danger-soft);border-color:transparent;color:var(--danger-accent);font-weight:600}
+#stop:hover:enabled{background:var(--danger);color:var(--danger-fg)}
+#hint{display:block;margin-top:8px;font-size:12.5px}
+
+/* Mobile Bottom Nav */
+.mobile-nav{display:none}
+@media(max-width:880px){
+ .rail{display:none}
+ .topbar{padding:8px 12px;gap:6px;flex-wrap:wrap}
+ .topbar-left{flex:1;min-width:0}
+ .topbar-right{gap:5px;flex-shrink:0}
+ .topbar-brand-mobile{display:inline-flex}
+ .topbar h1{display:none}
+ #syncInfo{font-size:11px;padding:2px 8px}
+ #reload,#acctBtn{min-height:32px;padding:4px 9px;font-size:12px}
+ .content{padding:12px 12px calc(76px + env(safe-area-inset-bottom))}
+ #vipBar{padding:12px 14px}
+ #routerWrap{width:100%}
+ #routerSelect{min-width:0;width:100%}
+ #layout{grid-template-columns:minmax(0,1fr);gap:12px}
+ aside.dev-rail{padding:10px 12px}
+ #devices{display:flex;overflow-x:auto;gap:8px;padding:2px 0 4px}
+ #devices button{flex:0 0 156px;padding:10px 11px}
+ #devices .dev-desc{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:132px}
+ .route-grid{grid-template-columns:1fr;gap:10px}
+ #list{grid-template-columns:minmax(0,1fr)}
+ input,select{font-size:16px}
+ .mobile-nav{position:fixed;left:0;right:0;bottom:0;z-index:25;width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:4px 4px calc(6px + env(safe-area-inset-bottom));background:color-mix(in srgb,var(--surface) 94%,transparent);backdrop-filter:blur(14px);border-top:1px solid var(--border-strong)}
+ .mobile-nav .m-item{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:48px;padding:4px 2px;border:0;background:transparent;color:var(--muted);text-decoration:none;font-size:11px;font-weight:500;border-radius:var(--radius-sm)}
+ .mobile-nav .m-item svg{width:18px;height:18px}
+ .mobile-nav .m-item.active{color:var(--primary-accent);font-weight:650}
+ .mobile-nav .m-item.active::before{content:"";position:absolute;top:0;left:50%;transform:translateX(-50%);width:24px;height:2.5px;border-radius:99px;background:var(--primary-accent)}
+}
+@media(prefers-reduced-motion:reduce){
+ *{transition:none!important;animation:none!important}
 }
 </style>
-<main>
-<header><b>OpenWrt-UU</b><a href="/" id="back">返回控制台</a></header>
-<div id="preview" hidden>交互预览 · 主机、游戏和区服均为示例。操作仅在本页生效，不会连接网易或改变真实设备。</div>
-<div class="line heading"><h1>游戏加速</h1><div class="vip-meta"><small id="syncInfo" hidden></small><button id="acctBtn" hidden>账号设置</button><button id="reload">刷新状态</button></div></div>
-<p role="status" id="feedback" hidden></p>
-<section id="vipBar" class="card" hidden>
-<div class="vip-row">
-<div class="vip-meta"><strong id="vipUser"></strong><span id="vipBadge" class="badge"></span><small id="vipDetail"></small></div>
-<small id="vipQuota"></small>
+
+<div class="app-shell">
+ <aside class="rail" aria-label="主侧边栏">
+  <div class="rail-head">
+   <a href="/#home" id="brandLink" class="brand">
+    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--primary)"/><path d="M8 9v10a4.5 4.5 0 0 0 9 0V9m-2 0v10a4.5 4.5 0 0 0 9 0V9" fill="none" stroke="var(--primary-fg)" stroke-width="2.6" stroke-linecap="round"/></svg>
+    <span class="brand-text">
+     <span class="brand-name">OpenWrt-UU</span>
+     <span class="brand-tag">UU · Gateway</span>
+    </span>
+   </a>
+   <button type="button" id="railToggle" class="icon-btn" aria-label="收起导航" title="收起导航">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+   </button>
+  </div>
+
+  <nav class="rail-nav" aria-label="主导航">
+   <div class="rail-group"><span class="dot primary"></span><span class="rail-group-text">加速</span><span class="line"></span></div>
+   <a href="/games" class="nav-item active" aria-current="page">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4m-2-2v4m7-1h.01M18 11h.01"/></svg>
+    <span class="nav-label">游戏加速</span>
+    <span class="nav-badge">UU</span>
+   </a>
+
+   <div class="rail-group" data-console-link><span class="dot info"></span><span class="rail-group-text">节点</span><span class="line"></span></div>
+   <a href="/#home" id="back" class="nav-item" data-console-link>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+    <span class="nav-label">运行概览</span>
+   </a>
+   <a href="/#clients" class="nav-item" data-console-link>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 20h8m-4-2v2"/></svg>
+    <span class="nav-label">局域网设备</span>
+   </a>
+
+   <div class="rail-group" data-console-link><span class="dot muted"></span><span class="rail-group-text">配置</span><span class="line"></span></div>
+   <a href="/#net" class="nav-item" data-console-link>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+    <span class="nav-label">网络配置</span>
+   </a>
+   <a href="/#system" class="nav-item" data-console-link>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    <span class="nav-label">系统与固件</span>
+   </a>
+  </nav>
+ </aside>
+
+ <div class="workspace">
+  <header class="topbar">
+   <div class="topbar-left">
+    <span class="topbar-brand-mobile">
+     <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--primary)"/><path d="M8 9v10a4.5 4.5 0 0 0 9 0V9m-2 0v10a4.5 4.5 0 0 0 9 0V9" fill="none" stroke="var(--primary-fg)" stroke-width="2.6" stroke-linecap="round"/></svg>
+     游戏加速
+    </span>
+    <h1>游戏加速</h1>
+    <span id="syncInfo" class="pill num" hidden></span>
+   </div>
+   <div class="topbar-right">
+    <button type="button" id="acctBtn" hidden>账号设置</button>
+    <button type="button" id="reload">刷新状态</button>
+    <button type="button" class="icon-btn theme-toggle" aria-label="切换浅色/深色主题" title="切换主题"></button>
+   </div>
+  </header>
+
+  <main class="content">
+   <div id="preview" hidden>交互预览 · 主机、游戏和区服均为示例。操作仅在本页生效，不会连接网易或改变真实设备。</div>
+   <p role="status" id="feedback" hidden></p>
+
+   <section id="vipBar" class="card" hidden>
+    <div class="vip-row">
+     <div class="vip-meta">
+      <strong id="vipUser"></strong>
+      <span id="vipBadge" class="badge"></span>
+      <small id="vipDetail" class="num"></small>
+     </div>
+     <div class="vip-right">
+      <small id="vipQuota" class="num"></small>
+      <div id="routerWrap" hidden>
+       <label for="routerSelect">当前路由器</label>
+       <select id="routerSelect"></select>
+      </div>
+     </div>
+    </div>
+   </section>
+
+   <section id="authBox" class="card" hidden>
+    <h2>登录网易 UU 账号</h2>
+    <p class="muted" style="margin-top:6px">使用网易 UU 手机号和短信验证码直接登录，登录成功后即可在网页端查看会员状态、选择区服并控制加速。</p>
+    <label for="mobileInput">手机号</label>
+    <div class="row">
+     <input type="text" id="ccInput" class="cc" value="+86" autocomplete="tel-country-code" aria-label="国家区号">
+     <input type="tel" id="mobileInput" autocomplete="tel-national" placeholder="输入手机号">
+    </div>
+    <label for="codeInput">短信验证码</label>
+    <div class="row">
+     <input type="text" id="codeInput" inputmode="numeric" autocomplete="one-time-code" placeholder="输入短信验证码">
+     <button type="button" id="sendCodeBtn">获取验证码</button>
+    </div>
+    <div class="actions">
+     <button type="button" id="clearAcct" hidden>退出登录</button>
+     <button type="button" id="cancelAcct" hidden>取消</button>
+     <button type="button" id="smsLoginBtn" class="primary">验证码登录</button>
+    </div>
+    <details id="manualBox">
+     <summary>高级选项：手动填写 uu_sess_id 或指定路由器 SN</summary>
+     <label for="sessInput">uu_sess_id</label>
+     <input type="password" id="sessInput" autocomplete="off" placeholder="输入 16 位 uu_sess_id">
+     <label for="snInput">路由器 SN（可选）</label>
+     <input type="text" id="snInput" autocomplete="off" placeholder="留空自动匹配当前 OpenWrt 路由器">
+     <div class="actions"><button type="button" id="saveAcct" class="primary">使用 uu_sess_id 连接</button></div>
+    </details>
+   </section>
+
+   <p id="empty">正在加载主机…</p>
+
+   <div id="layout" hidden>
+    <aside class="dev-rail" aria-label="主机列表">
+     <div class="rail-title"><h2>主机</h2><small id="quota"></small></div>
+     <div class="tabs">
+      <button type="button" id="tabAll" aria-pressed="true">全部主机</button>
+      <button type="button" id="tabFav" aria-pressed="false">已置顶</button>
+     </div>
+     <div id="devices"></div>
+    </aside>
+
+    <article class="stage">
+     <div id="missingNotice" hidden></div>
+     <div id="detailBody">
+      <div class="stage-head">
+       <div>
+        <h2 id="name"></h2>
+        <div class="stage-id"><small id="ip"></small></div>
+       </div>
+       <div class="stage-tools">
+        <button type="button" id="favBtn">☆ 本地置顶</button>
+       </div>
+      </div>
+
+      <div id="current">
+       <div class="cur-hero">
+        <div id="curIcon" aria-hidden="true" hidden></div>
+        <div class="cur-main">
+         <div class="cur-top">
+          <span class="cur-label">当前加速</span>
+          <small id="duration" hidden></small>
+         </div>
+         <strong id="playing"></strong>
+        </div>
+       </div>
+       <div id="accQuality" hidden>
+        <div class="q-row">
+         <span id="accMetrics"></span>
+         <button type="button" id="pingNodeBtn">刷新测速</button>
+        </div>
+        <div id="accNode" hidden></div>
+        <div id="accHops" hidden></div>
+       </div>
+      </div>
+
+      <div class="dev-opts">
+       <div class="toggle-wrap">
+        <label class="toggle"><input type="checkbox" id="autoAccChk"><span>开机自动加速（云端）</span></label>
+        <small id="autoAccHint" hidden></small>
+       </div>
+       <small class="muted">设备开机联网后由 UU 自动恢复加速</small>
+      </div>
+
+      <div class="picker-section">
+       <div class="picker-head">
+        <label for="search">选择游戏</label>
+        <div class="picker-meta">
+         <button type="button" id="jumpActiveBtn" hidden>定位当前加速</button>
+         <small id="gameCount" class="num"></small>
+        </div>
+       </div>
+       <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input type="search" id="search" autocomplete="off" placeholder="搜索游戏名称、拼音或英文（支持 ↑↓ 方向键）">
+        <button type="button" id="clearSearch" aria-label="清空搜索" title="清空搜索" hidden>×</button>
+       </div>
+       <div id="letterBar" class="letter-bar" role="group" aria-label="首字母快速筛选" hidden></div>
+       <div id="list" role="group" aria-label="游戏列表"></div>
+
+       <div class="route-grid">
+        <div>
+         <label for="region">区服</label>
+         <div id="regionChips" class="chip-group" role="group" aria-label="区服选择"></div>
+         <select id="region"></select>
+        </div>
+        <div>
+         <label for="server">服务器</label>
+         <div id="serverChips" class="chip-group" role="group" aria-label="服务器选择"></div>
+         <select id="server"></select>
+        </div>
+       </div>
+      </div>
+
+      <div class="actions">
+       <button type="button" id="stop">停止加速</button>
+       <button type="button" id="apply">开始加速</button>
+      </div>
+      <small id="hint"></small>
+     </div>
+    </article>
+   </div>
+  </main>
+ </div>
+
+ <nav class="mobile-nav" aria-label="移动端导航" data-console-link>
+  <a href="/games" class="m-item active" aria-current="page">
+   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4m-2-2v4m7-1h.01M18 11h.01"/></svg>
+   <span>加速</span>
+  </a>
+  <a href="/#home" class="m-item">
+   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+   <span>概览</span>
+  </a>
+  <a href="/#clients" class="m-item">
+   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 20h8m-4-2v2"/></svg>
+   <span>设备</span>
+  </a>
+  <a href="/#net" class="m-item">
+   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+   <span>网络</span>
+  </a>
+  <a href="/#system" class="m-item">
+   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+   <span>系统</span>
+  </a>
+ </nav>
 </div>
-<div id="routerWrap" hidden>
-<label for="routerSelect">当前路由器</label>
-<select id="routerSelect"></select>
-</div>
-</section>
-<section id="authBox" class="card" hidden>
-<h2>登录网易 UU 账号</h2>
-<p class="muted" style="margin-top:6px">使用网易 UU 手机号和短信验证码直接登录，登录成功后即可在网页端查看会员状态、选择区服并控制加速。</p>
-<label for="mobileInput">手机号</label>
-<div class="row">
-<input type="text" id="ccInput" class="cc" value="+86" autocomplete="tel-country-code" aria-label="国家区号">
-<input type="tel" id="mobileInput" autocomplete="tel-national" placeholder="输入手机号">
-</div>
-<label for="codeInput">短信验证码</label>
-<div class="row">
-<input type="text" id="codeInput" inputmode="numeric" autocomplete="one-time-code" placeholder="输入短信验证码">
-<button type="button" id="sendCodeBtn">获取验证码</button>
-</div>
-<div class="actions"><button id="clearAcct" hidden>退出登录</button><button id="cancelAcct" hidden>取消</button><button id="smsLoginBtn" class="primary">验证码登录</button></div>
-<details id="manualBox">
-<summary>高级选项：手动填写 uu_sess_id 或指定路由器 SN</summary>
-<label for="sessInput">uu_sess_id</label>
-<input type="password" id="sessInput" autocomplete="off" placeholder="输入 16 位 uu_sess_id">
-<label for="snInput">路由器 SN（可选）</label>
-<input type="text" id="snInput" autocomplete="off" placeholder="留空自动匹配当前 OpenWrt 路由器">
-<div class="actions"><button id="saveAcct" class="primary">使用 uu_sess_id 连接</button></div>
-</details>
-</section>
-<p id="empty">正在加载主机…</p>
-<div id="layout" hidden>
-<aside>
-<div class="line"><h2>主机</h2><small id="quota"></small></div>
-<div class="tabs"><button type="button" id="tabAll" aria-pressed="true">全部主机</button><button type="button" id="tabFav" aria-pressed="false">已置顶</button></div>
-<div id="devices"></div>
-</aside>
-<article>
-<div id="missingNotice" hidden></div>
-<div id="detailBody">
-<div class="line"><h2 id="name"></h2><small id="ip"></small></div>
-<div id="current"><small>当前加速</small><strong id="playing"></strong><small id="duration" hidden></small>
-<div id="accQuality" hidden>
-<div class="q-row"><span id="accMetrics"></span><button type="button" id="pingNodeBtn">刷新测速</button></div>
-<div id="accNode" hidden></div>
-<div id="accHops" hidden></div>
-</div></div>
-<div class="dev-opts">
-<div class="toggle-wrap">
-<label class="toggle"><input type="checkbox" id="autoAccChk"><span>开机自动加速（云端）</span></label>
-<small id="autoAccHint" hidden></small>
-</div>
-<button type="button" id="favBtn">☆ 本地置顶</button>
-</div>
-<label for="search">选择游戏</label>
-<input type="search" id="search" autocomplete="off" placeholder="搜索游戏名称">
-<div id="list" role="group" aria-label="游戏列表"></div>
-<div class="grid">
-<div><label for="region">区服</label><select id="region"></select></div>
-<div><label for="server">服务器</label><select id="server"></select></div>
-</div>
-<div class="actions"><button id="stop">停止加速</button><button id="apply">开始加速</button></div>
-<small id="hint"></small>
-</div>
-</article></div>
-</main>
+
 <script>
 'use strict'
 const el=id=>document.getElementById(id)
-let model,device,route,selectedId=null,selectedName='',busy=false,stale=true,syncFailed=false,favOnly=false,lastSyncMs=0,noteKind=''
+const SUN_ICON='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>'
+const MOON_ICON='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+function currentTheme(){return document.documentElement.dataset.theme==='light'?'light':'dark'}
+function syncThemeButtons(){
+ const light=currentTheme()==='light'
+ document.querySelectorAll('.theme-toggle').forEach(btn=>{
+  btn.innerHTML=light?MOON_ICON:SUN_ICON
+  const tip=light?'切换到深色主题':'切换到浅色主题'
+  btn.setAttribute('aria-label',tip)
+  btn.title=tip
+ })
+}
+function toggleTheme(){
+ const next=currentTheme()==='light'?'dark':'light'
+ document.documentElement.dataset.theme=next
+ try{localStorage.setItem('uu_theme',next)}catch{}
+ syncThemeButtons()
+}
+document.querySelectorAll('.theme-toggle').forEach(btn=>btn.onclick=toggleTheme)
+syncThemeButtons()
+
+function syncRailButton(){
+ const collapsed=document.documentElement.dataset.rail==='collapsed'
+ const btn=el('railToggle')
+ if(!btn)return
+ const tip=collapsed?'展开导航':'收起导航'
+ btn.setAttribute('aria-label',tip)
+ btn.title=tip
+ btn.setAttribute('aria-expanded',String(!collapsed))
+}
+el('railToggle').onclick=()=>{
+ const next=document.documentElement.dataset.rail==='collapsed'?'':'collapsed'
+ if(next)document.documentElement.dataset.rail=next
+ else delete document.documentElement.dataset.rail
+ try{localStorage.setItem('uu_rail',next?'1':'0')}catch{}
+ syncRailButton()
+}
+syncRailButton()
+
+let model,device,route,selectedId=null,selectedName='',busy=false,stale=true,syncFailed=false,favOnly=false,lastSyncMs=0,noteKind='',letterFilter=''
 let epoch=0,syncTimer=0,pollController=null,pollInFlight=false
 const choices=new Map()
 async function exchange(command,signal){
@@ -191,11 +617,46 @@ async function saveAccount(payload){
 }
 // PREVIEW_ADAPTER
 const deviceRoutes=d=>Array.isArray(d?.routes)?d.routes:[]
+const gameMetaOf=(d,name)=>(d?.gameMeta&&name?d.gameMeta[name]||null:null)
 const allDevices=()=>Array.isArray(model?.devices)?model.devices:[]
 const current=d=>(d?.active?(deviceRoutes(d).find(r=>r.id===d.active)||d.activeRoute||null):null)
 const summary=r=>r?[r.game,r.region,r.server].filter(Boolean).join(' · '):''
 const used=()=>allDevices().filter(d=>d.active).length
 const autoAccUsed=()=>allDevices().filter(d=>d.autoAcc).length
+function gameLetter(d,name){
+ const m=gameMetaOf(d,name)
+ if(m?.letter)return m.letter
+ const ch=(name||'').trim().charAt(0).toUpperCase()
+ if(!ch)return '#'
+ if(ch>='A'&&ch<='Z')return ch
+ if(ch>='0'&&ch<='9')return '#'
+ return /[\u4e00-\u9fff]/.test(ch)?'中文':'#'
+}
+function gameMatchesQuery(d,name,q){
+ if(!q)return true
+ if((name||'').toLowerCase().includes(q))return true
+ const s=gameMetaOf(d,name)?.search||''
+ return Boolean(s&&s.toLowerCase().includes(q))
+}
+function gameMatchesFilter(d,name,q){
+ if(q)return gameMatchesQuery(d,name,q)
+ if(!letterFilter)return true
+ if(letterFilter==='HOT')return Number(gameMetaOf(d,name)?.hot||0)>0
+ return gameLetter(d,name)===letterFilter
+}
+function buildGameIcon(box,name,url){
+ const glyph=((name||'').trim().charAt(0)||'G').toUpperCase()
+ box.textContent=glyph
+ if(!url)return
+ const img=document.createElement('img')
+ img.alt=''
+ img.loading='lazy'
+ img.decoding='async'
+ img.referrerPolicy='no-referrer'
+ img.src=url
+ img.onerror=()=>{box.textContent=glyph}
+ box.replaceChildren(img)
+}
 function cancelPoll(){
  clearTimeout(syncTimer)
  syncTimer=0
@@ -264,6 +725,7 @@ function updateDuration(){
 }
 function control(label,selected,fn){
  const button=document.createElement('button')
+ button.type='button'
  button.textContent=label
  button.setAttribute('aria-pressed',String(selected))
  button.onclick=fn
@@ -280,6 +742,7 @@ function updateSyncStamp(){
  if(!lastSyncMs||!model||model.needsAuth){s.hidden=true;return}
  const t=new Date(lastSyncMs).toLocaleTimeString('zh-CN',{hour12:false})
  s.textContent=syncFailed?'同步失败 · 上次 '+t:'自动同步 · '+t
+ s.classList.toggle('failed',syncFailed)
  s.hidden=false
 }
 function renderVip(){
@@ -348,15 +811,25 @@ function render(){
  }else{
   el('devices').replaceChildren(...entries.map(d=>{
    const b=control('',Boolean(device&&d.id===device.id),()=>{if(!device||d.id!==device.id){note('');select(d)}})
-   const label=document.createElement('strong'),ip=document.createElement('small'),desc=document.createElement('small')
+   const head=document.createElement('div')
+   head.className='dev-head'
+   const dot=document.createElement('span')
+   dot.className='dev-dot '+(d.active?'acc':d.onlineUnknown?'unk':d.online?'on':'')
+   dot.setAttribute('aria-hidden','true')
+   const label=document.createElement('strong')
    label.textContent=(d.favorite?'★ ':'')+d.name
+   head.append(dot,label)
+   const ip=document.createElement('small')
+   ip.className='dev-ip'
    ip.textContent=d.ip||'未获取 IP'
+   const desc=document.createElement('small')
+   desc.className='dev-desc'
    const active=current(d)
    const activeLabel=active?[active.game,active.region].filter(Boolean).join(' · '):''
    const onlineText=d.onlineUnknown?(d.online?'在线状态未核实 · 可尝试加速':'在线状态未核实（无 IP）'):d.online?'在线 · 待加速':'离线'
    desc.textContent=d.active?(activeLabel||'加速中'):onlineText
-   if(d.active)desc.className='active'
-   b.append(label,ip,desc)
+   if(d.active)desc.classList.add('active')
+   b.append(head,ip,desc)
    return b
   }))
   const selected=el('devices').querySelector('[aria-pressed=true]')
@@ -385,6 +858,15 @@ function render(){
  el('name').textContent=device.name
  el('ip').textContent=device.ip||'未获取 IP'
  const active=current(device)
+ el('current').classList.toggle('is-active',Boolean(device.active))
+ const curIcon=el('curIcon')
+ if(active?.game){
+  buildGameIcon(curIcon,active.game,gameMetaOf(device,active.game)?.icon||'')
+  curIcon.hidden=false
+ }else{
+  curIcon.hidden=true
+  curIcon.replaceChildren()
+ }
  el('playing').textContent=active?summary(active):device.active?'加速中，当前区服信息暂不可用':device.onlineUnknown?(device.online?'未开启（远端在线状态未核实）':'未开启（远端在线状态未核实，无 IP）'):device.online?'未开启':'设备离线'
  updateDuration()
  renderAccQuality()
@@ -398,19 +880,52 @@ function select(d){
  selectedId=d?d.id:null
  selectedName=d?d.name:''
  el('search').value=''
+ letterFilter=''
  const list=deviceRoutes(d)
  const userPick=d?choices.get(d.id):null
  route=(userPick&&list.find(r=>r.id===userPick))||list.find(r=>r.id===d?.active)||list[0]||null
  render()
 }
+function renderLetterBar(allNames){
+ const bar=el('letterBar')
+ const hasHot=allNames.some(n=>Number(gameMetaOf(device,n)?.hot||0)>0)
+ if((allNames.length<=12&&!hasHot)||el('search').value.trim()){
+  bar.hidden=true
+  bar.replaceChildren()
+  return
+ }
+ const seen=new Set(allNames.map(n=>gameLetter(device,n)))
+ const letters=[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ','中文','#'].filter(k=>seen.has(k))
+ if(!hasHot&&letters.length<=1){bar.hidden=true;bar.replaceChildren();return}
+ if(letterFilter&&letterFilter!=='HOT'&&!seen.has(letterFilter))letterFilter=''
+ if(letterFilter==='HOT'&&!hasHot)letterFilter=''
+ bar.hidden=false
+ const items=[control('全部',!letterFilter,()=>{letterFilter='';games()})]
+ if(hasHot)items.push(control('热门',letterFilter==='HOT',()=>{letterFilter='HOT';games()}))
+ if(allNames.length>12){
+  for(const k of letters)items.push(control(k,letterFilter===k,()=>{letterFilter=k;games()}))
+ }
+ bar.replaceChildren(...items)
+}
 function games(){
  const listRoutes=deviceRoutes(device)
- const q=el('search').value.trim().toLowerCase()
- const names=[...new Set(listRoutes.map(r=>r.game))].filter(s=>s.toLowerCase().includes(q))
+ const allNames=[...new Set(listRoutes.map(r=>r.game))]
+ const rawQ=el('search').value
+ const q=rawQ.trim().toLowerCase()
+ el('clearSearch').hidden=!rawQ
+ renderLetterBar(allNames)
+ let names=allNames.filter(s=>gameMatchesFilter(device,s,q))
+ if(!q&&letterFilter==='HOT'){
+  names=[...names].sort((a,b)=>(Number(gameMetaOf(device,b)?.hot||0)-Number(gameMetaOf(device,a)?.hot||0))||a.localeCompare(b,'zh-CN'))
+ }
+ const curGame=current(device)?.game||''
+ const jumpBtn=el('jumpActiveBtn')
+ jumpBtn.hidden=!curGame||!allNames.includes(curGame)||(route?.game===curGame&&!q&&!letterFilter)
+ el('gameCount').textContent=allNames.length?(names.length===allNames.length?'共 '+allNames.length+' 款':'匹配 '+names.length+' / '+allNames.length+' 款'):''
  const list=el('list')
  list.replaceChildren(...names.map(name=>{
   const chosen=name===route?.game
-  const b=control(name,chosen,()=>{
+  const b=control('',chosen,()=>{
    if(chosen)return
    const pos=list.scrollTop
    route=listRoutes.find(r=>r.game===name)||null
@@ -420,29 +935,71 @@ function games(){
    const curBtn=list.querySelector('[aria-pressed=true]')
    if(curBtn)curBtn.focus({preventScroll:true})
   })
-  const mark=document.createElement('span')
-  mark.textContent=chosen?'已选择':name===current(device)?.game?'当前':''
-  b.append(mark)
+  const left=document.createElement('span')
+  left.className='g-left'
+  const ico=document.createElement('span')
+  ico.className='g-icon'
+  ico.setAttribute('aria-hidden','true')
+  buildGameIcon(ico,name,gameMetaOf(device,name)?.icon||'')
+  const label=document.createElement('span')
+  label.className='g-name'
+  label.textContent=name
+  left.append(ico,label)
+  b.append(left)
+  if(chosen||name===curGame){
+   const mark=document.createElement('span')
+   mark.className='g-tag '+(chosen?'picked':'live')
+   mark.textContent=chosen?'已选择':'当前'
+   b.append(mark)
+  }
   return b
  }))
  if(!names.length){
-  list.textContent=listRoutes.length?'没有匹配的游戏':device.routesError?'游戏列表加载失败，请刷新重试':'此主机暂无游戏列表'
+  const emptyDiv=document.createElement('div')
+  emptyDiv.className='list-empty'
+  emptyDiv.textContent=listRoutes.length?'没有匹配的游戏':device.routesError?'游戏列表加载失败，请刷新重试':'此主机暂无游戏列表'
+  list.replaceChildren(emptyDiv)
  }
  regions()
 }
-function options(id,items,value){
+function renderOptionControl(id,chipsId,items,value,onPick){
  const sel=el(id)
+ const chips=el(chipsId)
  sel.replaceChildren(...items.map(([label,v])=>new Option(label,v)))
  if(items.length)sel.value=value
  sel.disabled=!items.length
+ const useChips=items.length>0&&items.length<=12
+ chips.hidden=!useChips
+ sel.classList.toggle('sr-select',useChips)
+ if(useChips){
+  chips.replaceChildren(...items.map(([label,v])=>control(label,v===value,()=>{
+   if(sel.value===v)return
+   sel.value=v
+   onPick()
+  })))
+ }else{
+  chips.replaceChildren()
+ }
 }
 function regions(){
  const listRoutes=deviceRoutes(device)
  const routes=route?listRoutes.filter(r=>r.game===route.game):[]
  const regs=[...new Set(routes.map(r=>r.region))]
- options('region',regs.map(v=>[v,v]),route?.region)
- options('server',routes.filter(r=>r.region===route?.region).map(r=>[r.server,r.id]),route?.id)
+ renderOptionControl('region','regionChips',regs.map(v=>[v,v]),route?.region,onRegionChange)
+ renderOptionControl('server','serverChips',routes.filter(r=>r.region===route?.region).map(r=>[r.server,r.id]),route?.id,onServerChange)
  buttons()
+}
+function onRegionChange(){
+ const listRoutes=deviceRoutes(device)
+ route=route?listRoutes.find(r=>r.game===route.game&&r.region===el('region').value)||null:null
+ if(route&&device)choices.set(device.id,route.id)
+ regions()
+}
+function onServerChange(){
+ const listRoutes=deviceRoutes(device)
+ route=listRoutes.find(r=>r.id===el('server').value)||null
+ if(route&&device)choices.set(device.id,route.id)
+ regions()
 }
 function buttons(){
  el('reload').disabled=busy
@@ -467,26 +1024,55 @@ function buttons(){
  el('favBtn').disabled=busy||stale
  el('pingNodeBtn').disabled=busy||stale||!device.active
  const same=Boolean(route&&route.id===device.active)
- const visible=Boolean(route&&route.game.toLowerCase().includes(el('search').value.trim().toLowerCase()))
+ const q=el('search').value.trim().toLowerCase()
+ const visible=Boolean(route&&gameMatchesFilter(device,route.game,q))
  el('stop').hidden=!device.active
  el('stop').disabled=stale||busy
  el('apply').disabled=busy||stale||!device.online||!visible||same||full
  el('apply').textContent=device.active?(same?'正在加速':'切换加速'):'开始加速'
  el('hint').textContent=stale?'状态已过期或待确认，请先刷新':!listRoutes.length?(device.routesError?'游戏列表获取失败，仍可停止当前加速或刷新重试':'此主机暂无可用游戏列表'):!device.online?(device.onlineUnknown?'远端在线状态未核实且缺少 IP，暂时无法启动':'主机离线，暂时无法启动'):full?'已达同时加速上限，请先停止一台主机':!visible?'请选择列表中的游戏':device.name+' · '+summary(route)+(device.onlineUnknown?'（远端在线状态未核实）':'')
 }
-el('search').oninput=games
-el('region').onchange=()=>{
- const listRoutes=deviceRoutes(device)
- route=route?listRoutes.find(r=>r.game===route.game&&r.region===el('region').value)||null:null
- if(route&&device)choices.set(device.id,route.id)
- regions()
+el('search').oninput=()=>{
+ if(el('search').value.trim())letterFilter=''
+ games()
 }
-el('server').onchange=()=>{
- const listRoutes=deviceRoutes(device)
- route=listRoutes.find(r=>r.id===el('server').value)||null
- if(route&&device)choices.set(device.id,route.id)
- regions()
+el('search').onkeydown=e=>{
+ if(e.key==='Escape'&&el('search').value){
+  e.preventDefault()
+  el('search').value=''
+  games()
+ }else if(e.key==='ArrowDown'){
+  const first=el('list').querySelector('button')
+  if(first){e.preventDefault();first.focus()}
+ }
 }
+el('list').onkeydown=e=>{
+ if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return
+ const btns=[...el('list').querySelectorAll('button')]
+ const idx=btns.indexOf(document.activeElement)
+ if(idx<0)return
+ e.preventDefault()
+ const next=btns[idx+(e.key==='ArrowDown'?1:-1)]
+ if(next)next.focus()
+}
+el('clearSearch').onclick=()=>{
+ el('search').value=''
+ games()
+ el('search').focus()
+}
+el('jumpActiveBtn').onclick=()=>{
+ const act=current(device)
+ if(!act)return
+ el('search').value=''
+ letterFilter=''
+ route=deviceRoutes(device).find(r=>r.id===act.id)||route
+ if(device)choices.delete(device.id)
+ games()
+ const curBtn=el('list').querySelector('[aria-pressed=true]')
+ if(curBtn)curBtn.scrollIntoView({block:'nearest'})
+}
+el('region').onchange=onRegionChange
+el('server').onchange=onServerChange
 function applyState(next,{preserveUi=false,resetSelection=false}={}){
  const prevRouter=model?.routerSn||''
  const nextRouter=next?.routerSn||''
@@ -494,6 +1080,7 @@ function applyState(next,{preserveUi=false,resetSelection=false}={}){
  if(routerChanged){
   choices.clear()
   favOnly=false
+  letterFilter=''
   resetSelection=true
  }
  const prevId=resetSelection?null:selectedId
@@ -513,8 +1100,6 @@ function applyState(next,{preserveUi=false,resetSelection=false}={}){
   selectedName=''
   render()
  }else if(!entries.length){
-  // Keep selectedId/selectedName across a transient empty list under the same account & router
-  // so a different device appearing later will not be auto-selected without user confirmation.
   device=null
   route=null
   selectedId=prevId
@@ -523,7 +1108,6 @@ function applyState(next,{preserveUi=false,resetSelection=false}={}){
  }else if(prevId){
   const target=entries.find(d=>d.id===prevId)
   if(!target){
-   // Never silently jump to another device when the previously selected device disappears.
    device=null
    route=null
    selectedId=prevId
@@ -686,6 +1270,7 @@ async function submitSmsLogin(){
   el('codeInput').value=''
   choices.clear()
   favOnly=false
+  letterFilter=''
   applyState(next,{resetSelection:true})
   note('已登录网易 UU 账号')
  }catch(e){
@@ -711,6 +1296,7 @@ async function submitAccount(clear){
   el('sessInput').value=''
   choices.clear()
   favOnly=false
+  letterFilter=''
   applyState(next,{resetSelection:true})
   note(clear?'已退出并清除账号凭证':'已连接网易 UU 账号')
  }catch(e){
@@ -794,6 +1380,7 @@ async function switchRouter(){
   if(myEpoch!==epoch)return
   choices.clear()
   favOnly=false
+  letterFilter=''
   applyState(next,{resetSelection:true})
   if(next?.routerSn!==routerSn){
    stale=true

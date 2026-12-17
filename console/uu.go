@@ -52,6 +52,7 @@ type uuRouterInfo struct {
 
 type uuCatalogCache struct {
 	routes     []gameRoute
+	meta       map[string]gameInfo
 	zoneAuto   map[string]bool
 	serverAuto map[string]bool
 	fetchedAt  time.Time
@@ -1160,6 +1161,34 @@ func (u *uuController) fetchAccDetailLocked(ctx context.Context, info uuDeviceIn
 	}
 }
 
+func sanitizeUUIconURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "uu.fp.ps.netease.com" && host != "uum.fp.ps.netease.com" {
+		return ""
+	}
+	return u.String()
+}
+
+func trimRunes(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
 func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) (uuCatalogCache, error) {
 	if c, ok := u.catalog[platform]; ok && time.Since(c.fetchedAt) < uuCatalogTTL {
 		return c, nil
@@ -1167,8 +1196,12 @@ func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) 
 	var resp struct {
 		Status   string `json:"status"`
 		GameList map[string]map[string][]struct {
-			GameID   string `json:"game_id"`
-			GameName string `json:"game_name"`
+			GameID          string `json:"game_id"`
+			GameName        string `json:"game_name"`
+			IconURL         string `json:"icon_url"`
+			IsHot           bool   `json:"is_hot"`
+			RouterHotWeight int    `json:"router_hot_weight"`
+			SearchString    string `json:"search_string"`
 		} `json:"gamelist"`
 		ZoneList map[string][]struct {
 			ZoneID   string `json:"zone_id"`
@@ -1205,18 +1238,24 @@ func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) 
 
 	seenGames := make(map[string]bool)
 	routes := make([]gameRoute, 0)
+	meta := make(map[string]gameInfo)
 	letters := make([]string, 0, len(resp.GameList[platform]))
 	for letter := range resp.GameList[platform] {
 		letters = append(letters, letter)
 	}
 	sort.Strings(letters)
 	for _, letter := range letters {
+		normLetter := strings.ToUpper(strings.TrimSpace(letter))
+		if len(normLetter) != 1 || normLetter[0] < 'A' || normLetter[0] > 'Z' {
+			normLetter = "#"
+		}
 		for _, g := range resp.GameList[platform][letter] {
 			if g.GameID == "" || seenGames[g.GameID] {
 				continue
 			}
 			seenGames[g.GameID] = true
 			zones := resp.ZoneList[g.GameID]
+			added := false
 			for _, z := range zones {
 				servers := resp.ServerList[z.ZoneID]
 				if len(servers) == 0 {
@@ -1229,6 +1268,22 @@ func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) 
 						Region: z.ZoneName,
 						Server: s.ServerName,
 					})
+					added = true
+				}
+			}
+			if added && g.GameName != "" {
+				hot := g.RouterHotWeight
+				if hot <= 0 && g.IsHot {
+					hot = 1
+				}
+				info := gameInfo{
+					Icon:   sanitizeUUIconURL(g.IconURL),
+					Letter: normLetter,
+					Hot:    hot,
+					Search: trimRunes(strings.ToLower(g.SearchString), 240),
+				}
+				if info.Icon != "" || info.Letter != "" || info.Hot > 0 || info.Search != "" {
+					meta[g.GameName] = info
 				}
 			}
 		}
@@ -1236,6 +1291,7 @@ func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) 
 
 	c := uuCatalogCache{
 		routes:     routes,
+		meta:       meta,
 		zoneAuto:   zoneAuto,
 		serverAuto: serverAuto,
 		fetchedAt:  time.Now(),
@@ -1387,6 +1443,7 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 		}
 
 		routes := make([]gameRoute, 0)
+		var gameMeta map[string]gameInfo
 		routesError := false
 		if d.DeviceInfo.Type != "" {
 			if failedPlatforms[d.DeviceInfo.Type] {
@@ -1394,6 +1451,9 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 			} else if cat, err := u.fetchCatalogLocked(ctx, d.DeviceInfo.Type); err == nil {
 				if cat.routes != nil {
 					routes = cat.routes
+				}
+				if len(cat.meta) > 0 {
+					gameMeta = cat.meta
 				}
 			} else {
 				failedPlatforms[d.DeviceInfo.Type] = true
@@ -1441,6 +1501,7 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 			RoutesError:   routesError,
 			Revision:      uuRevision(key, active, d.DeviceInfo.IP, online),
 			Routes:        routes,
+			GameMeta:      gameMeta,
 		})
 	}
 

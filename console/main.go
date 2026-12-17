@@ -91,7 +91,7 @@ func handler(ip string) http.Handler {
 	a := auth{sessions: make(map[string]session), controller: newUUController()}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https://uu.fp.ps.netease.com https://uum.fp.ps.netease.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.Host != ip && r.Host != ip+":443" {
 			http.Error(w, "Forbidden", 403)

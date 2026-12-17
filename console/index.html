@@ -1,170 +1,694 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <title>OpenWrt-UU 控制台</title>
+<script>
+(()=>{try{const t=localStorage.getItem('uu_theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;if(localStorage.getItem('uu_rail')==='1')document.documentElement.dataset.rail='collapsed'}catch{}})()
+</script>
 <style>
+:root,[data-theme="dark"]{
+ color-scheme:dark;
+ --bg:#191817;
+ --surface:#242321;
+ --popover:#2a2926;
+ --secondary:#2c2b28;
+ --accent:#34322e;
+ --fg:#f0eee6;
+ --muted:#a9a598;
+ --primary:#d97757;
+ --primary-hover:#e28666;
+ --primary-fg:#1f1410;
+ --primary-accent:#e8916f;
+ --primary-soft:#3a2a22;
+ --success:#6f8a4a;
+ --success-accent:#a3b97f;
+ --success-soft:#2a3022;
+ --warning:#a8743f;
+ --warning-accent:#dcae86;
+ --warning-soft:#33291f;
+ --danger:#c4483b;
+ --danger-fg:#fff8f5;
+ --danger-accent:#ec8676;
+ --danger-soft:#3a221e;
+ --info:#4f7fae;
+ --info-accent:#8fb4dc;
+ --info-soft:#222c36;
+ --border:rgb(240 238 230 / 9%);
+ --border-strong:rgb(240 238 230 / 16%);
+ --ring:#e8916f;
+ --shadow-sm:0 1px 2px rgb(0 0 0 / 28%);
+ --shadow-md:0 10px 28px rgb(0 0 0 / 34%);
+ --grid-line:rgb(240 238 230 / 6%);
+ --code-bg:#141312;
+ --code-fg:#d8d5cb;
+}
+[data-theme="light"]{
+ color-scheme:light;
+ --bg:#f5f3ec;
+ --surface:#fbfaf6;
+ --popover:#fffefb;
+ --secondary:#efece3;
+ --accent:#e8e4d8;
+ --fg:#1f1e1b;
+ --muted:#67645b;
+ --primary:#b9583a;
+ --primary-hover:#a64b2f;
+ --primary-fg:#ffffff;
+ --primary-accent:#a3492b;
+ --primary-soft:#f6e4da;
+ --success:#5a7436;
+ --success-accent:#435c23;
+ --success-soft:#e6ead9;
+ --warning:#8f5c28;
+ --warning-accent:#7a471e;
+ --warning-soft:#f3e6d6;
+ --danger:#a83a2c;
+ --danger-fg:#ffffff;
+ --danger-accent:#962f22;
+ --danger-soft:#f6e0da;
+ --info:#33669a;
+ --info-accent:#2b5888;
+ --info-soft:#e0e9f2;
+ --border:rgb(31 30 27 / 9%);
+ --border-strong:rgb(31 30 27 / 17%);
+ --ring:#b9583a;
+ --shadow-sm:0 1px 2px rgb(31 30 27 / 5%);
+ --shadow-md:0 10px 26px rgb(31 30 27 / 9%);
+ --grid-line:rgb(31 30 27 / 7%);
+ --code-bg:#22211e;
+ --code-fg:#eae6da;
+}
+:root{
+ --font-sans:-apple-system,BlinkMacSystemFont,'PingFang SC','Helvetica Neue','Microsoft YaHei',sans-serif;
+ --font-display:'Iowan Old Style','Palatino','Songti SC',Georgia,serif;
+ --font-mono:ui-monospace,'SFMono-Regular',Menlo,Monaco,Consolas,monospace;
+ --radius-sm:8px;
+ --radius-md:10px;
+ --radius-lg:14px;
+ --radius-xl:18px;
+ --rail-w:232px;
+ --rail-cw:68px;
+ --topbar-h:58px;
+ --ease:cubic-bezier(.22,1,.36,1);
+}
 *{box-sizing:border-box}
-body{margin:0;background:#f4f6f8;color:#192632;font:15px/1.6 system-ui,sans-serif}
-main{max-width:960px;margin:auto;padding:32px 18px}
-header,section,footer{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
-header{font-size:18px;letter-spacing:-.3px}
-svg{vertical-align:middle;margin-right:10px}
-small,dt,footer{font-size:13px;color:#576a7a}
-article{background:#fff;border:1px solid #dfe5ea;border-radius:18px;padding:clamp(20px,4vw,36px);margin:18px 0}
-h1{font-size:26px;letter-spacing:-1px;margin:0 0 4px}
-h1:before{content:"";display:inline-block;background:#c17c27;width:11px;height:11px;border-radius:50%;margin:0 12px 3px 0}
-.on:before{background:#16836d}
-button{font:inherit;cursor:pointer;border:1px solid #cfd7de;color:#192632;background:white;border-radius:9px;padding:8px 16px}
-button:hover{background:#edf4f6}button:disabled{opacity:.6;cursor:wait}
-dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:22px;margin:26px 0;padding-top:24px;border-top:1px solid #e1e6ea}
-dd{font:600 17px/1.8 ui-monospace,monospace;margin:0}
-p{margin:0;background:#eef6f5;padding:14px 16px;border-radius:9px;color:#22584e;font-size:14px}
-h2{font-size:16px}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#cbdce5;background:#162531;padding:20px;border-radius:12px;font:13px/1.9 ui-monospace,monospace}
 [hidden]{display:none!important}
-main.auth{max-width:490px}
-label,input{display:block;width:100%}
-label{margin:16px 0 6px;font-weight:550}
-input{padding:11px;border:1px solid #c7d2d9;border-radius:9px;font:inherit;color:inherit}
-input:focus{outline:2px solid #16836d;outline-offset:2px}
-input[readonly]{background:#f5f7f9}
-form button{margin:24px 0 0;background:#176858;color:white;width:100%;font-weight:600}
-form button:hover{background:#105447}
-form h1:before{display:none}
-#message{color:#942c17;background:#fff1ed}
-#gamesLink{color:#12614e;text-underline-offset:4px}
-#logout{border:none;background:transparent;padding:3px 6px}
-nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.tabs{gap:20px;border-bottom:1px solid #d3dfe3;margin:22px 0 16px}
-.tabs button{border:0;padding:12px 6px;border-radius:0;color:#586b7a;background:none;border-bottom:3px solid transparent}
-.tabs .active{border-color:#167563;font-weight:650;color:#12614e}
-#message,#notice{position:sticky;top:6px;margin-top:12px;z-index:2;overflow-wrap:anywhere}
-#power,#stop{color:#ac3321}
-.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
-.grid>*{min-width:0}
-.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;border:0;padding:0}
-.metrics dd{font-size:23px;font-family:inherit;font-variant-numeric:tabular-nums}
-meter{width:100%;height:12px;accent-color:#157660}
-meter::-webkit-meter-optimum-value{background:#157660}
-select{border:1px solid #c7d2d9;border-radius:8px;padding:10px;background:white;color:inherit;font:inherit}
-h2{font-size:17px;margin:0 0 8px}
-h3{margin:0;font-size:15px}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--fg);font:14px/1.55 var(--font-sans);-webkit-font-smoothing:antialiased}
+a{color:var(--primary-accent);text-underline-offset:3px}
+h1,h2,h3,p,dl,dd{margin:0}
+:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.num{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.display{font-family:var(--font-display);letter-spacing:-.015em}
+.muted,small,dt{color:var(--muted);font-size:12.5px}
 small{overflow-wrap:anywhere}
-.traffic{border-top:1px solid #dfe5ea;padding-top:20px}
-.down{color:#0d7766}.up{color:#4766b9}
-#chart{display:block;width:100%;margin:14px 0;height:120px;background:repeating-linear-gradient(#e4ecec 0 1px,transparent 1px 30px)}
-.row{padding:14px 0;border-bottom:1px solid #e6edef}
-.row button{padding:6px 10px;font-size:13px}
-.row strong{font:600 16px ui-monospace,monospace}
-.row small{display:block}
-.tunnel{border-top:1px solid #e1e6ea;padding-top:18px}
-.tunnel small,#tunnelTotals{display:block;margin-top:6px}
-.tunnel button{font-size:14px}
-#pending{background:#fff4db;padding:16px;border-radius:12px}
-#pending nav{margin-top:10px}
-#pending button{font-size:14px}
-#netForm select{width:100%}
-fieldset{border:0;padding:0;margin:0}
-form p{margin-top:16px}
-summary{cursor:pointer}
-article>details{margin-top:16px}
-summary+pre{max-height:290px;overflow:auto}
-#fileName{overflow-wrap:anywhere;margin:12px 0}
-#flash{color:#ac3321}
-#speed{font-variant-numeric:tabular-nums}
-#logbox{margin-top:18px}
-@media(max-width:630px){
- main{padding:20px 12px}article{padding:18px;border-radius:14px}header{font-size:16px}
- header svg{width:26px;margin-right:5px}header{gap:6px}#firmware{font-size:11px}
- .grid{grid-template-columns:1fr}.tabs{justify-content:space-around;gap:2px}
- .metrics{gap:10px}.metrics dd{font-size:18px}.metrics small{font-size:11px}
- button{padding:8px 10px;font-size:14px}dl{gap:10px;margin:16px 0}
- #speed{font-size:13px}nav{gap:6px}
+
+/* Buttons & Inputs */
+button,input,select{font:inherit;color:var(--fg);border-radius:var(--radius-md);transition:background-color .16s var(--ease),border-color .16s var(--ease),color .16s var(--ease),opacity .16s var(--ease)}
+button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:7px 14px;background:var(--secondary);border:1px solid var(--border-strong);cursor:pointer;font-weight:500;white-space:nowrap}
+button:hover:enabled{background:var(--accent);border-color:var(--border-strong)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button.primary,.btn-primary{background:var(--primary);border-color:var(--primary);color:var(--primary-fg);font-weight:600;text-decoration:none}
+button.primary:hover:enabled,.btn-primary:hover{background:var(--primary-hover);border-color:var(--primary-hover)}
+button.danger{background:var(--danger-soft);border-color:transparent;color:var(--danger-accent)}
+button.danger:hover:enabled{background:var(--danger);color:var(--danger-fg)}
+button.ghost{background:transparent;border-color:transparent;color:var(--muted)}
+button.ghost:hover:enabled{background:var(--accent);color:var(--fg)}
+button.icon-btn{width:38px;height:38px;padding:0;border-radius:var(--radius-md);background:transparent;border:1px solid transparent;color:var(--muted)}
+button.icon-btn:hover:enabled{background:var(--accent);color:var(--fg)}
+.btn-link{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:7px 14px;border-radius:var(--radius-md);font-weight:600;font-size:13.5px;text-decoration:none;border:1px solid var(--primary);background:var(--primary);color:var(--primary-fg);transition:background-color .16s var(--ease)}
+.btn-link:hover{background:var(--primary-hover);border-color:var(--primary-hover)}
+input,select{display:block;width:100%;min-width:0;min-height:40px;padding:9px 12px;background:var(--bg);border:1px solid var(--border-strong)}
+input:focus,select:focus{outline:none;border-color:var(--primary-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 22%,transparent)}
+input[readonly]{opacity:.75;background:var(--secondary)}
+label{display:block;font-size:13px;font-weight:550;color:var(--fg);margin:14px 0 6px}
+
+/* Auth Shell */
+.auth-shell{min-height:100dvh;display:grid;place-items:center;padding:24px 16px;position:relative}
+.auth-corner{position:fixed;top:16px;right:16px;display:flex;align-items:center;gap:8px}
+.auth-wrap{width:100%;max-width:420px}
+.auth-brand{display:flex;align-items:center;gap:12px;margin-bottom:20px}
+.auth-brand .brand-title{font-size:21px;font-weight:600;line-height:1.1}
+.auth-brand .brand-sub{font:500 10.5px/1 var(--font-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-top:4px}
+.auth-card{background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius-xl);padding:28px;box-shadow:var(--shadow-md)}
+.auth-card h1{font-size:24px;font-weight:600;margin-bottom:4px}
+.auth-card form button[type=submit]{width:100%;min-height:42px;margin-top:22px}
+
+/* App Shell */
+.app-shell{display:flex;min-height:100dvh}
+.rail{position:sticky;top:0;height:100dvh;width:var(--rail-w);flex-shrink:0;display:flex;flex-direction:column;padding:12px;background:var(--surface);border-right:1px solid var(--border);transition:width .18s var(--ease);z-index:20}
+html[data-rail="collapsed"] .rail{width:var(--rail-cw)}
+.rail-head{display:flex;align-items:center;gap:8px;margin-bottom:14px;min-height:44px}
+html[data-rail="collapsed"] .rail-head{flex-direction:column;gap:6px}
+.brand{display:flex;align-items:center;gap:10px;min-width:0;flex:1;color:var(--fg);text-decoration:none;padding:4px}
+html[data-rail="collapsed"] .brand{flex:0;justify-content:center}
+.brand-mark{width:30px;height:30px;flex-shrink:0}
+.brand-text{min-width:0;line-height:1.1}
+.brand-name{display:block;font-family:var(--font-display);font-size:18px;font-weight:600;white-space:nowrap}
+.brand-tag{display:block;font:500 9.5px/1 var(--font-mono);letter-spacing:.15em;text-transform:uppercase;color:var(--muted);margin-top:4px;white-space:nowrap}
+html[data-rail="collapsed"] .brand-text,html[data-rail="collapsed"] .nav-label,html[data-rail="collapsed"] .rail-group-text,html[data-rail="collapsed"] .rail-foot-text{display:none}
+.rail-nav{flex:1;display:flex;flex-direction:column;gap:2px;overflow-y:auto;padding:2px 0}
+.rail-group{display:flex;align-items:center;gap:8px;margin:14px 0 6px;padding:0 10px;font:500 10px/1 var(--font-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.rail-group:first-child{margin-top:2px}
+.rail-group .dot{width:6px;height:6px;border-radius:50%;flex-shrink:0}
+.rail-group .dot.primary{background:var(--primary-accent)}
+.rail-group .dot.info{background:var(--info-accent)}
+.rail-group .dot.muted{background:var(--muted)}
+.rail-group .line{height:1px;flex:1;background:var(--border)}
+html[data-rail="collapsed"] .rail-group{justify-content:center;padding:0;margin:10px 8px;height:1px;background:var(--border)}
+html[data-rail="collapsed"] .rail-group .dot,html[data-rail="collapsed"] .rail-group .line{display:none}
+.nav-item{position:relative;display:flex;align-items:center;gap:10px;min-height:40px;padding:0 11px;border-radius:var(--radius-md);border:1px solid transparent;background:transparent;color:var(--muted);text-decoration:none;font-size:13.5px;font-weight:500;width:100%;justify-content:flex-start;cursor:pointer}
+html[data-rail="collapsed"] .nav-item{justify-content:center;padding:0;min-height:44px}
+.nav-item:hover{background:var(--accent);color:var(--fg)}
+.nav-item.active{background:var(--secondary);border-color:var(--border-strong);color:var(--fg);font-weight:600}
+.nav-item.active::before{content:"";position:absolute;left:-1px;top:50%;transform:translateY(-50%);width:3px;height:20px;border-radius:0 99px 99px 0;background:var(--primary-accent)}
+.nav-item.active svg{color:var(--primary-accent)}
+.nav-item.nav-featured{color:var(--fg)}
+.nav-item.nav-featured svg{color:var(--primary-accent)}
+.nav-item svg{width:17px;height:17px;flex-shrink:0}
+.nav-badge{margin-left:auto;padding:1px 7px;border-radius:99px;font:600 10.5px/1.4 var(--font-mono);background:var(--primary-soft);color:var(--primary-accent)}
+html[data-rail="collapsed"] .nav-badge{display:none}
+.rail-foot{margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:grid;gap:8px}
+.rail-status{display:flex;align-items:center;gap:8px;padding:4px 8px;font-size:12px;color:var(--muted)}
+html[data-rail="collapsed"] .rail-status{justify-content:center;padding:6px 0}
+.status-dot{width:8px;height:8px;border-radius:50%;background:var(--warning-accent);flex-shrink:0}
+.status-dot.on{background:var(--success-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--success-accent) 22%,transparent)}
+
+/* Main Content Area */
+.workspace{flex:1;min-width:0;width:100%;max-width:100%;overflow-x:clip;display:flex;flex-direction:column}
+.topbar{position:sticky;top:0;z-index:15;min-height:var(--topbar-h);padding:8px 24px;display:flex;align-items:center;justify-content:space-between;gap:10px;background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topbar-left,.topbar-right{display:flex;align-items:center;gap:8px;min-width:0}
+.topbar-brand-mobile{display:none;align-items:center;gap:8px;color:var(--fg);text-decoration:none;font-family:var(--font-display);font-weight:600;font-size:16px;white-space:nowrap}
+.page-crumb{display:flex;align-items:center;gap:10px;min-width:0}
+.page-crumb h2{font-family:var(--font-display);font-size:18px;font-weight:600;white-space:nowrap}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:550;background:var(--secondary);border:1px solid var(--border);color:var(--muted);white-space:nowrap}
+.pill.ok{background:var(--success-soft);border-color:transparent;color:var(--success-accent)}
+.pill.warn{background:var(--warning-soft);border-color:transparent;color:var(--warning-accent)}
+.pill.primary{background:var(--primary-soft);border-color:transparent;color:var(--primary-accent)}
+.content{width:100%;max-width:1060px;margin:0 auto;padding:22px 24px 36px;display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.content>*{min-width:0}
+
+/* Banners */
+.banner{padding:12px 16px;border-radius:var(--radius-lg);font-size:13.5px;border:1px solid transparent;overflow-wrap:anywhere}
+#message{background:var(--danger-soft);color:var(--danger-accent);border-color:color-mix(in srgb,var(--danger-accent) 28%,transparent)}
+#notice{background:var(--success-soft);color:var(--success-accent);border-color:color-mix(in srgb,var(--success-accent) 28%,transparent)}
+#pending{background:var(--warning-soft);color:var(--warning-accent);border-color:color-mix(in srgb,var(--warning-accent) 32%,transparent);display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+#pending nav{display:flex;gap:8px}
+
+/* Cards & Layouts */
+.pane{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.pane>*{min-width:0}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-xl);padding:22px 24px;box-shadow:var(--shadow-sm);min-width:0}
+.card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+.card-head h1{font-family:var(--font-display);font-size:26px;font-weight:600;display:flex;align-items:center;gap:10px;line-height:1.2}
+.card-head h1::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--warning-accent);flex-shrink:0}
+.card-head h1.on::before{background:var(--success-accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--success-accent) 20%,transparent)}
+.card-head h2{font-family:var(--font-display);font-size:19px;font-weight:600;line-height:1.25}
+.card-head h3{font-size:15px;font-weight:600}
+.btn-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* Info strip & Stat tiles */
+.kv-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;padding:16px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.kv-item{padding:10px 12px;border-radius:var(--radius-md);background:var(--secondary)}
+.kv-item dt{margin-bottom:4px}
+.kv-item dd{font:600 15.5px/1.4 var(--font-mono);overflow-wrap:anywhere}
+.tunnel-bar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding-top:16px}
+.tunnel-bar strong{display:block;font-size:14.5px}
+.tunnel-bar small{display:block;margin-top:3px}
+
+.stat-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:20px}
+.stat-tile{padding:16px;border-radius:var(--radius-lg);background:var(--secondary);border:1px solid var(--border);display:grid;gap:8px}
+.stat-tile dt{font-size:12px;letter-spacing:.04em}
+.stat-tile dd{font-family:var(--font-display);font-size:28px;font-weight:600;line-height:1.1;font-variant-numeric:tabular-nums}
+meter{width:100%;height:8px;border-radius:99px;overflow:hidden;background:var(--accent);border:0;appearance:none}
+meter::-webkit-meter-bar{background:var(--accent);border:0;border-radius:99px}
+meter::-webkit-meter-optimum-value{background:var(--primary);border-radius:99px}
+meter::-moz-meter-bar{background:var(--primary);border-radius:99px}
+
+/* Traffic chart */
+.traffic-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:18px;border-top:1px solid var(--border);margin-bottom:10px}
+.traffic-head select{width:auto;min-width:168px;min-height:36px;padding:6px 10px}
+.speed-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:13.5px}
+.speed-pair{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.down{color:var(--success-accent)}.up{color:var(--info-accent)}
+#chart{display:block;width:100%;height:132px;margin:12px 0;border-radius:var(--radius-md);background:repeating-linear-gradient(var(--grid-line) 0 1px,transparent 1px 33px),var(--bg);border:1px solid var(--border)}
+#rxPath{stroke:var(--success-accent)}
+#txPath{stroke:var(--info-accent)}
+.chart-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+
+/* Details / Logs */
+details{margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
+summary{cursor:pointer;font-size:13.5px;font-weight:550;color:var(--muted);user-select:none}
+summary:hover{color:var(--fg)}
+pre{margin:12px 0 0;padding:16px;border-radius:var(--radius-lg);background:var(--code-bg);color:var(--code-fg);font:12.5px/1.75 var(--font-mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;border:1px solid var(--border)}
+
+/* Device rows */
+.callout{padding:12px 14px;border-radius:var(--radius-md);background:var(--secondary);border-left:3px solid var(--primary-accent);font-size:13.5px;color:var(--fg);margin-bottom:10px}
+.callout.info{border-left-color:var(--info-accent)}
+#tunnelTotals{display:block;margin:8px 0 12px;font-family:var(--font-mono);font-size:12.5px}
+.dev-list{display:grid;gap:8px;margin:12px 0}
+.row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 16px;border-radius:var(--radius-lg);background:var(--secondary);border:1px solid var(--border)}
+.row strong{display:block;font:600 15px/1.35 var(--font-mono)}
+.row small{display:block;margin-top:2px}
+.row button{min-height:34px;padding:5px 12px;font-size:13px}
+.empty-note{padding:14px;border-radius:var(--radius-md);background:var(--secondary);color:var(--muted);font-size:13.5px}
+
+/* Forms */
+.grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.grid-2>*{min-width:0}
+fieldset{border:1px solid var(--border);border-radius:var(--radius-lg);padding:16px 18px;margin:0;background:var(--secondary)}
+fieldset h3{font-size:14.5px;margin-bottom:4px}
+.form-foot{margin-top:16px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.danger-card{border-color:color-mix(in srgb,var(--danger-accent) 28%,transparent)}
+#fileName{margin:12px 0;font-family:var(--font-mono);font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
+.page-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:8px;color:var(--muted);font-size:12.5px}
+
+/* Mobile Bottom Nav */
+.mobile-nav{display:none}
+.mobile-only{display:none}
+@media(max-width:880px){
+ .mobile-only{display:inline-flex}
+ .rail{display:none}
+ .topbar{padding:8px 14px}
+ .topbar-brand-mobile{display:inline-flex}
+ .page-crumb h2{display:none}
+ .content{padding:16px 14px calc(76px + env(safe-area-inset-bottom))}
+ .card{padding:18px 16px;border-radius:var(--radius-lg)}
+ .kv-grid,.stat-grid,.grid-2{grid-template-columns:1fr}
+ .stat-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+ .stat-tile{padding:12px}
+ .stat-tile dd{font-size:21px}
+ .mobile-nav{position:fixed;left:0;right:0;bottom:0;z-index:25;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:4px 6px calc(6px + env(safe-area-inset-bottom));background:color-mix(in srgb,var(--surface) 94%,transparent);backdrop-filter:blur(14px);border-top:1px solid var(--border-strong)}
+ .mobile-nav .m-item{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:48px;padding:4px 2px;border:0;background:transparent;color:var(--muted);text-decoration:none;font-size:11px;font-weight:500;border-radius:var(--radius-sm)}
+ .mobile-nav .m-item svg{width:18px;height:18px}
+ .mobile-nav .m-item.active{color:var(--primary-accent);font-weight:650}
+ .mobile-nav .m-item.active::before{content:"";position:absolute;top:0;left:50%;transform:translateX(-50%);width:24px;height:2.5px;border-radius:99px;background:var(--primary-accent)}
+}
+@media(max-width:520px){
+ .stat-grid{grid-template-columns:1fr}
+ .pill.hide-xs{display:none}
+}
+@media(prefers-reduced-motion:reduce){
+ *{transition:none!important;animation:none!important}
 }
 </style>
-<main class="auth">
-<header><strong><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#176858"/><path d="M7 9v10a5 5 0 0 0 10 0V9m-2 0v10a5 5 0 0 0 10 0V9" fill="none" stroke="white" stroke-width="3"/></svg>OpenWrt-UU</strong><nav><small id="firmware"></small><button id="logout" hidden>退出</button></nav></header>
-<p role="alert" id="message" hidden></p>
-<form id="auth" hidden>
-<article>
-<h1 id="title">登录管理页</h1>
-<small id="hint">使用 OpenWrt 系统密码</small>
-<label for="user">账户</label><input id="user" value="root" autocomplete="username" readonly>
-<label for="pass">密码</label><input id="pass" type="password" required autocomplete="current-password" maxlength="128">
-<div id="repeat" hidden><label for="confirm">再次输入密码</label><input id="confirm" type="password" autocomplete="new-password"></div>
-<button type="submit" id="submit">登录</button>
-</article></form>
-<div id="dashboard" hidden>
-<nav class="tabs"><button data-tab="home" class="active">概览</button><button data-tab="clients">设备</button><button data-tab="net">网络</button><button data-tab="system">系统</button></nav>
-<p id="notice" role="status" hidden></p>
-<div id="pending" hidden>网络设置将在 <strong id="seconds"></strong> 秒后回退。请在新地址登录并确认连接正常。
-<nav><button id="keep">保留配置</button><button id="undo">立即撤销</button></nav></div>
-<div id="home" class="pane">
-<article>
-<section><div><h1 id="state" aria-live="polite">正在读取状态</h1><small id="version"></small></div><nav><button id="start">启动插件</button><button id="stop">停止插件</button><button id="restart">重启插件</button><button id="update">检查并更新</button></nav></section>
-<dl><div><dt>绑定网关 · br-lan</dt><dd id="lan">—</dd></div><div><dt>出口地址 · eth0</dt><dd id="wan">—</dd></div><div><dt>LAN MAC</dt><dd id="sn">—</dd></div></dl>
-<section class="tunnel"><div><strong id="tunnelState">正在读取隧道…</strong><small id="ruleSummary">正在检查设备规则…</small></div>
-<button id="seeDevices">查看设备</button></section>
-</article>
-<article>
-<section><h2>系统资源</h2><small id="uptime"></small></section>
-<dl class="metrics">
-<div><dt>CPU</dt><dd id="cpu">—</dd><meter id="cpuBar" max="100"></meter><small>最近采样</small></div>
-<div><dt>内存</dt><dd id="ram">—</dd><meter id="ramBar" max="100"></meter><small id="ramInfo"></small></div>
-<div><dt>系统盘</dt><dd id="disk">—</dd><meter id="diskBar" max="100"></meter><small id="diskInfo"></small></div>
-</dl>
-<section class="traffic"><h2>实时流量</h2><select id="iface" aria-label="流量网卡"><option value="eth0">出口 · eth0</option><option value="br-lan">内网 · br-lan</option><option id="tunChoice" value="uu" hidden>UU 隧道</option></select></section>
-<section id="speed"><strong class="down" id="rx">接收 —</strong><strong class="up" id="tx">发送 —</strong><small id="scale"></small></section>
-<svg id="chart" aria-label="最近 60 秒的网络吞吐量" viewBox="0 0 600 120" preserveAspectRatio="none"><polyline id="rxPath" fill="none" stroke="#12816c" stroke-width="2" vector-effect="non-scaling-stroke"/><polyline id="txPath" fill="none" stroke="#4766b9" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
-<section><small id="totals"></small><small>最近 60 秒</small></section>
-<details id="logbox"><summary>插件启动日志</summary><pre id="logs"></pre></details>
-</article></div>
-<div id="clients" class="pane" hidden>
-<article><section><h2>UU 加速设备</h2><nav><a id="gamesLink" href="/games" hidden>游戏加速</a><button id="scan">刷新设备</button></nav></section>
-<p id="binding"></p>
-<small id="tunnelTotals"></small>
-<div id="accelerated"></div>
-<small>隧道流量为所有设备合计。账号绑定、游戏名称和游戏延迟请在 UU 主机加速 App 查看。</small>
-</article>
-<article><h2>局域网设备</h2><small>来自 br-lan 邻居表，可能包含已离线设备。测量的是本机到设备的 ICMP 往返时间。</small><div id="peers"></div></article>
+
+<!-- Authentication Screen -->
+<div id="authShell" class="auth-shell" hidden>
+ <div class="auth-corner">
+  <button type="button" class="icon-btn theme-toggle" aria-label="切换浅色/深色主题" title="切换主题"></button>
+ </div>
+ <div class="auth-wrap">
+  <div class="auth-brand">
+   <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--primary)"/><path d="M8 9v10a4.5 4.5 0 0 0 9 0V9m-2 0v10a4.5 4.5 0 0 0 9 0V9" fill="none" stroke="var(--primary-fg)" stroke-width="2.6" stroke-linecap="round"/></svg>
+   <div>
+    <div class="brand-title display">OpenWrt-UU</div>
+    <div class="brand-sub">Router · Console</div>
+   </div>
+  </div>
+  <p role="alert" id="authMessage" class="banner" style="background:var(--danger-soft);color:var(--danger-accent);margin-bottom:14px" hidden></p>
+  <form id="auth" class="auth-card">
+   <h1 id="title" class="display">登录管理页</h1>
+   <small id="hint">使用 OpenWrt 系统密码</small>
+   <label for="user">账户</label>
+   <input id="user" value="root" autocomplete="username" readonly>
+   <label for="pass">密码</label>
+   <input id="pass" type="password" required autocomplete="current-password" maxlength="128">
+   <div id="repeat" hidden>
+    <label for="confirm">再次输入密码</label>
+    <input id="confirm" type="password" autocomplete="new-password">
+   </div>
+   <button type="submit" id="submit" class="primary">登录</button>
+  </form>
+ </div>
 </div>
-<div id="net" class="pane" hidden>
-<article><section><h2>默认网关</h2><nav><strong id="gateway"></strong><button id="testgw">测延迟</button></nav></section></article>
-<article><h2>IPv4 配置</h2>
-<form id="netForm"><div class="grid">
-<fieldset><h3>管理与绑定 · br-lan</h3><label for="LANMode">分配方式</label><select id="LANMode"><option value="dhcp">自动获取 DHCP</option><option value="static">静态 IP</option></select>
-<div id="LANfields" hidden><label for="LANCIDR">管理地址 / 前缀长度</label><input id="LANCIDR" placeholder="192.168.1.20/24"></div></fieldset>
-<fieldset><h3>互联网出口 · eth0</h3><label for="WANMode">分配方式</label><select id="WANMode"><option value="dhcp">自动获取 DHCP</option><option value="static">静态 IP</option></select>
-<div id="WANfields" hidden><label for="WANCIDR">出口地址 / 前缀长度</label><input id="WANCIDR" placeholder="192.168.1.21/24">
-<label for="WANGateway">默认网关</label><input id="WANGateway" placeholder="192.168.1.1">
-<label for="WANDNS">DNS 服务器</label><input id="WANDNS" placeholder="192.168.1.1"></div></fieldset>
+
+<!-- Main Console Shell -->
+<div id="dashboard" class="app-shell" hidden>
+ <aside class="rail" aria-label="主侧边栏">
+  <div class="rail-head">
+   <a href="#home" class="brand" data-tab="home">
+    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--primary)"/><path d="M8 9v10a4.5 4.5 0 0 0 9 0V9m-2 0v10a4.5 4.5 0 0 0 9 0V9" fill="none" stroke="var(--primary-fg)" stroke-width="2.6" stroke-linecap="round"/></svg>
+    <span class="brand-text">
+     <span class="brand-name">OpenWrt-UU</span>
+     <span class="brand-tag">UU · Gateway</span>
+    </span>
+   </a>
+   <button type="button" id="railToggle" class="icon-btn" aria-label="收起导航" title="收起导航">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+   </button>
+  </div>
+
+  <nav class="rail-nav" aria-label="主导航">
+   <div class="rail-group" id="railAccGroup"><span class="dot primary"></span><span class="rail-group-text">加速</span><span class="line"></span></div>
+   <a id="railGamesLink" href="/games" class="nav-item nav-featured" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4m-2-2v4m7-1h.01M18 11h.01"/></svg>
+    <span class="nav-label">游戏加速</span>
+    <span class="nav-badge">UU</span>
+   </a>
+
+   <div class="rail-group"><span class="dot info"></span><span class="rail-group-text">节点</span><span class="line"></span></div>
+   <button type="button" class="nav-item active" data-tab="home">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+    <span class="nav-label">运行概览</span>
+   </button>
+   <button type="button" class="nav-item" data-tab="clients">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 20h8m-4-2v2"/></svg>
+    <span class="nav-label">局域网设备</span>
+   </button>
+
+   <div class="rail-group"><span class="dot muted"></span><span class="rail-group-text">配置</span><span class="line"></span></div>
+   <button type="button" class="nav-item" data-tab="net">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+    <span class="nav-label">网络配置</span>
+   </button>
+   <button type="button" class="nav-item" data-tab="system">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    <span class="nav-label">系统与固件</span>
+   </button>
+  </nav>
+
+  <div class="rail-foot">
+   <div class="rail-status">
+    <span id="railDot" class="status-dot" aria-hidden="true"></span>
+    <span class="rail-foot-text num" id="firmware">—</span>
+   </div>
+   <button type="button" id="logout" class="nav-item" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+    <span class="nav-label">退出登录</span>
+   </button>
+  </div>
+ </aside>
+
+ <div class="workspace">
+  <header class="topbar">
+   <div class="topbar-left">
+    <a href="#home" class="topbar-brand-mobile" data-tab="home">
+     <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--primary)"/><path d="M8 9v10a4.5 4.5 0 0 0 9 0V9m-2 0v10a4.5 4.5 0 0 0 9 0V9" fill="none" stroke="var(--primary-fg)" stroke-width="2.6" stroke-linecap="round"/></svg>
+     OpenWrt-UU
+    </a>
+    <div class="page-crumb">
+     <h2 id="paneTitle">运行概览</h2>
+     <span id="topStatePill" class="pill hide-xs">读取中…</span>
+    </div>
+   </div>
+   <div class="topbar-right">
+    <button type="button" class="icon-btn theme-toggle" aria-label="切换浅色/深色主题" title="切换主题"></button>
+    <button type="button" id="logoutMobile" class="ghost mobile-only" style="min-height:36px;padding:6px 10px" hidden>退出</button>
+   </div>
+  </header>
+
+  <main class="content">
+   <p role="alert" id="message" class="banner" hidden></p>
+   <p role="status" id="notice" class="banner" hidden></p>
+   <div id="pending" class="banner" hidden>
+    <span>网络设置将在 <strong id="seconds" class="num"></strong> 秒后回退。请在新地址登录并确认连接正常。</span>
+    <nav><button id="keep" class="primary">保留配置</button><button id="undo">立即撤销</button></nav>
+   </div>
+
+   <!-- Home Pane -->
+   <div id="home" class="pane">
+    <article class="card">
+     <div class="card-head">
+      <div>
+       <h1 id="state" aria-live="polite">正在读取状态</h1>
+       <small id="version" class="num"></small>
+      </div>
+      <div class="btn-row">
+       <button id="start" class="primary">启动插件</button>
+       <button id="stop" class="danger">停止插件</button>
+       <button id="restart">重启插件</button>
+       <button id="update">检查更新</button>
+      </div>
+     </div>
+     <dl class="kv-grid">
+      <div class="kv-item"><dt>绑定网关 · br-lan</dt><dd id="lan">—</dd></div>
+      <div class="kv-item"><dt>出口地址 · eth0</dt><dd id="wan">—</dd></div>
+      <div class="kv-item"><dt>LAN MAC</dt><dd id="sn">—</dd></div>
+     </dl>
+     <div class="tunnel-bar">
+      <div>
+       <strong id="tunnelState">正在读取隧道…</strong>
+       <small id="ruleSummary">正在检查设备规则…</small>
+      </div>
+      <div class="btn-row">
+       <a id="homeGamesLink" href="/games" class="btn-link" hidden>进入游戏加速</a>
+       <button id="seeDevices">查看局域网设备</button>
+      </div>
+     </div>
+    </article>
+
+    <article class="card">
+     <div class="card-head">
+      <h2>系统资源与实时流量</h2>
+      <small id="uptime" class="pill num">—</small>
+     </div>
+     <dl class="stat-grid">
+      <div class="stat-tile"><dt>CPU 负载</dt><dd id="cpu">—</dd><meter id="cpuBar" max="100"></meter><small>最近采样</small></div>
+      <div class="stat-tile"><dt>内存使用</dt><dd id="ram">—</dd><meter id="ramBar" max="100"></meter><small id="ramInfo" class="num">—</small></div>
+      <div class="stat-tile"><dt>系统盘</dt><dd id="disk">—</dd><meter id="diskBar" max="100"></meter><small id="diskInfo" class="num">—</small></div>
+     </dl>
+     <div class="traffic-head">
+      <h3>实时吞吐量</h3>
+      <select id="iface" aria-label="流量网卡">
+       <option value="eth0">出口 · eth0</option>
+       <option value="br-lan">内网 · br-lan</option>
+       <option id="tunChoice" value="uu" hidden>UU 隧道</option>
+      </select>
+     </div>
+     <div class="speed-row" id="speed">
+      <div class="speed-pair"><strong class="down num" id="rx">接收 —</strong><strong class="up num" id="tx">发送 —</strong></div>
+      <small id="scale" class="num"></small>
+     </div>
+     <svg id="chart" aria-label="最近 60 秒的网络吞吐量" viewBox="0 0 600 120" preserveAspectRatio="none">
+      <polyline id="rxPath" fill="none" stroke-width="2.2" vector-effect="non-scaling-stroke"/>
+      <polyline id="txPath" fill="none" stroke-width="2.2" vector-effect="non-scaling-stroke"/>
+     </svg>
+     <div class="chart-foot"><small id="totals" class="num"></small><small>最近 60 秒</small></div>
+     <details id="logbox"><summary>插件启动日志</summary><pre id="logs"></pre></details>
+    </article>
+   </div>
+
+   <!-- Clients Pane -->
+   <div id="clients" class="pane" hidden>
+    <article class="card">
+     <div class="card-head">
+      <div>
+       <h2>UU 规则设备</h2>
+       <small>检测本机路由表与隧道流量；游戏区服控制与 UU 加速链路延迟测速请在「游戏加速」页操作。</small>
+      </div>
+      <div class="btn-row">
+       <a id="gamesLink" href="/games" class="btn-link" hidden>打开游戏加速</a>
+       <button id="scan">刷新设备</button>
+      </div>
+     </div>
+     <div id="binding" class="callout"></div>
+     <small id="tunnelTotals"></small>
+     <div id="accelerated" class="dev-list"></div>
+     <small>隧道流量为所有设备合计。右侧按钮测量的是本机到设备的局域网 ICMP 延迟（部分主机如 Switch 可能屏蔽 ICMP）。</small>
+    </article>
+
+    <article class="card">
+     <div class="card-head">
+      <div>
+       <h2>局域网邻居设备</h2>
+       <small>来自 br-lan 邻居表，可能包含近期离线设备；测延迟为本机到设备的 ICMP 往返时间。</small>
+      </div>
+     </div>
+     <div id="peers" class="dev-list"></div>
+    </article>
+   </div>
+
+   <!-- Network Pane -->
+   <div id="net" class="pane" hidden>
+    <article class="card">
+     <div class="card-head" style="margin-bottom:0;align-items:center">
+      <div>
+       <h2>默认网关连通性</h2>
+       <small>测试旁路由到上级默认网关的局域网 ICMP 延迟</small>
+      </div>
+      <div class="btn-row">
+       <span id="gateway" class="pill num">—</span>
+       <button id="testgw">测延迟</button>
+      </div>
+     </div>
+    </article>
+
+    <article class="card">
+     <div class="card-head">
+      <div>
+       <h2>IPv4 接口配置</h2>
+       <small>支持 DHCP 自动获取或静态 IPv4 配置</small>
+      </div>
+     </div>
+     <form id="netForm">
+      <div class="grid-2">
+       <fieldset>
+        <h3>管理与绑定 · br-lan</h3>
+        <label for="LANMode">分配方式</label>
+        <select id="LANMode"><option value="dhcp">自动获取 DHCP</option><option value="static">静态 IP</option></select>
+        <div id="LANfields" hidden>
+         <label for="LANCIDR">管理地址 / 前缀长度</label>
+         <input id="LANCIDR" placeholder="192.168.1.20/24">
+        </div>
+       </fieldset>
+       <fieldset>
+        <h3>互联网出口 · eth0</h3>
+        <label for="WANMode">分配方式</label>
+        <select id="WANMode"><option value="dhcp">自动获取 DHCP</option><option value="static">静态 IP</option></select>
+        <div id="WANfields" hidden>
+         <label for="WANCIDR">出口地址 / 前缀长度</label>
+         <input id="WANCIDR" placeholder="192.168.1.21/24">
+         <label for="WANGateway">默认网关</label>
+         <input id="WANGateway" placeholder="192.168.1.1">
+         <label for="WANDNS">DNS 服务器</label>
+         <input id="WANDNS" placeholder="192.168.1.1">
+        </div>
+       </fieldset>
+      </div>
+      <div class="callout info" style="margin-top:16px">应用后网络会短暂中断，UU 插件会重启。请在 120 秒内访问管理地址并确认，超时自动恢复原配置。</div>
+      <div class="form-foot">
+       <small>变更仅在您点击「保留配置」后永久生效</small>
+       <button id="apply" class="primary">试用新配置</button>
+      </div>
+     </form>
+    </article>
+   </div>
+
+   <!-- System Pane -->
+   <div id="system" class="pane" hidden>
+    <article class="card">
+     <div class="card-head">
+      <div>
+       <h2>管理员密码</h2>
+       <small>管理页和 SSH 共用 root 账户。修改后所有网页会话将立即失效。</small>
+      </div>
+     </div>
+     <form id="pw">
+      <input autocomplete="username" value="root" hidden>
+      <label for="oldPass">当前密码</label>
+      <input id="oldPass" type="password" required autocomplete="current-password">
+      <div class="grid-2">
+       <div><label for="newPass">新密码 · 至少 12 个字符</label><input id="newPass" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></div>
+       <div><label for="twice">确认新密码</label><input id="twice" type="password" required autocomplete="new-password"></div>
+      </div>
+      <div class="form-foot"><span></span><button class="primary">修改并退出</button></div>
+     </form>
+    </article>
+
+    <article class="card">
+     <div class="card-head">
+      <div>
+       <h2>固件升级</h2>
+       <small>仅支持本项目同一 OpenWrt 版本分支的 x86_64 EFI 镜像。升级前请在 PVE 备份虚拟机。</small>
+      </div>
+      <button id="online">检查 GitHub Release</button>
+     </div>
+     <details>
+      <summary>从本地上传镜像 (.img.gz)</summary>
+      <form id="upload">
+       <label for="imageFile">镜像文件 · .img.gz</label>
+       <input id="imageFile" type="file" accept=".gz" required>
+       <label for="sha">可信来源提供的 SHA-256</label>
+       <input id="sha" required pattern="[0-9a-fA-F]{64}" autocomplete="off">
+       <div class="form-foot"><span></span><button class="primary">上传并校验</button></div>
+      </form>
+     </details>
+     <div id="fileName"></div>
+     <div class="btn-row">
+      <button hidden id="download" class="primary">下载并校验</button>
+      <button hidden id="flash" class="danger">升级并重启</button>
+      <button hidden id="discard">放弃升级</button>
+     </div>
+    </article>
+
+    <article class="card danger-card">
+     <div class="card-head" style="margin-bottom:0;align-items:center">
+      <div>
+       <h2>重启系统</h2>
+       <small>整台虚拟机会重新启动，网络和加速将暂时中断。</small>
+      </div>
+      <button id="power" class="danger">重启系统</button>
+     </div>
+    </article>
+   </div>
+
+   <footer class="page-foot"><span>状态每 5 秒自动刷新</span><span id="updated" class="num"></span></footer>
+  </main>
+ </div>
+
+ <!-- Mobile Bottom Navigation -->
+ <nav class="mobile-nav" aria-label="移动端导航">
+  <a id="mobGamesLink" href="/games" class="m-item" hidden>
+   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4m-2-2v4m7-1h.01M18 11h.01"/></svg>
+   <span>加速</span>
+  </a>
+  <button type="button" class="m-item active" data-tab="home">
+   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+   <span>概览</span>
+  </button>
+  <button type="button" class="m-item" data-tab="clients">
+   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 20h8m-4-2v2"/></svg>
+   <span>设备</span>
+  </button>
+  <button type="button" class="m-item" data-tab="net">
+   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+   <span>网络</span>
+  </button>
+  <button type="button" class="m-item" data-tab="system">
+   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+   <span>系统</span>
+  </button>
+ </nav>
 </div>
-<p>应用后网络会短暂中断，UU 插件会重启。请在 120 秒内访问管理地址并确认，超时自动恢复原配置。</p>
-<button id="apply">试用新配置</button></form></article>
-</div>
-<div id="system" class="pane" hidden>
-<article><h2>管理员密码</h2><small>管理页和 SSH 共用 root 账户。修改后所有网页会话失效。</small>
-<form id="pw"><input autocomplete="username" value="root" hidden>
-<label for="oldPass">当前密码</label><input id="oldPass" type="password" required autocomplete="current-password">
-<div class="grid"><div><label for="newPass">新密码 · 至少 12 个字符</label><input id="newPass" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></div>
-<div><label for="twice">确认新密码</label><input id="twice" type="password" required autocomplete="new-password"></div></div>
-<button>修改并退出</button></form></article>
-<article><section><h2>固件升级</h2><button id="online">检查 GitHub Release</button></section>
-<small>仅支持本项目同一 OpenWrt 版本分支的 x86_64 EFI 镜像。升级前请在 PVE 备份虚拟机。</small>
-<details><summary>从本地上传镜像</summary><form id="upload">
-<label for="imageFile">镜像文件 · .img.gz</label><input id="imageFile" type="file" accept=".gz" required>
-<label for="sha">可信来源提供的 SHA-256</label><input id="sha" required pattern="[0-9a-fA-F]{64}" autocomplete="off"><button>上传并校验</button></form></details>
-<div id="fileName"></div><nav><button hidden id="download">下载并校验</button><button hidden id="flash">升级并重启</button><button hidden id="discard">放弃升级</button></nav>
-</article>
-<article><section><div><h2>重启系统</h2><small>整台虚拟机会重新启动，网络和加速暂时中断。</small></div><button id="power">重启系统</button></section></article>
-</div>
-<footer><span>状态每 5 秒更新</span><span id="updated"></span></footer></div></main>
+
 <script>
 const el=id=>document.getElementById(id)
+const PANE_TITLES={home:'运行概览',clients:'局域网设备',net:'网络配置',system:'系统与固件'}
+const SUN_ICON='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>'
+const MOON_ICON='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+function currentTheme(){return document.documentElement.dataset.theme==='light'?'light':'dark'}
+function syncThemeButtons(){
+ const light=currentTheme()==='light'
+ document.querySelectorAll('.theme-toggle').forEach(btn=>{
+  btn.innerHTML=light?MOON_ICON:SUN_ICON
+  const tip=light?'切换到深色主题':'切换到浅色主题'
+  btn.setAttribute('aria-label',tip)
+  btn.title=tip
+ })
+}
+function toggleTheme(){
+ const next=currentTheme()==='light'?'dark':'light'
+ document.documentElement.dataset.theme=next
+ try{localStorage.setItem('uu_theme',next)}catch{}
+ syncThemeButtons()
+}
+document.querySelectorAll('.theme-toggle').forEach(btn=>btn.onclick=toggleTheme)
+syncThemeButtons()
+
+function syncRailButton(){
+ const collapsed=document.documentElement.dataset.rail==='collapsed'
+ const btn=el('railToggle')
+ if(!btn)return
+ const tip=collapsed?'展开导航':'收起导航'
+ btn.setAttribute('aria-label',tip)
+ btn.title=tip
+ btn.setAttribute('aria-expanded',String(!collapsed))
+}
+el('railToggle').onclick=()=>{
+ const next=document.documentElement.dataset.rail==='collapsed'?'':'collapsed'
+ if(next)document.documentElement.dataset.rail=next
+ else delete document.documentElement.dataset.rail
+ try{localStorage.setItem('uu_rail',next?'1':'0')}catch{}
+ syncRailButton()
+}
+syncRailButton()
+
 let setup=false,busy=false
 const text=(id,v)=>el(id).textContent=v
-let last=null, samples=[],selected='home',staged,netLoaded=false,latencies={}
+let last=null,samples=[],selected='home',staged,netLoaded=false,latencies={}
 const fmt=n=>{
  let i=0
  while(n>=1024&&i<4){n/=1024;i++}
@@ -183,7 +707,7 @@ function chart(){
  const down=dev==='eth0'?'下载':'接收'
  const up=dev==='eth0'?'上传':'发送'
  const series=samples.filter(d=>d[dev])
- const rows=series.map(d=>d[dev]), current=rows.at(-1)
+ const rows=series.map(d=>d[dev]),current=rows.at(-1)
  const scale=Math.max(1024,...rows.flat())
  for(const [i,key] of ['rx','tx'].entries()){
   text(key,(i?up:down)+' '+(current?fmt(current[i])+'/s':'—'))
@@ -256,7 +780,7 @@ async function clients(){
   el('testgw').onclick=()=>measure(data.gateway,el('testgw'))
   text('testgw',latencies[data.gateway]||'测延迟')
  }else{text('gateway','未获取');el('testgw').onclick=null}
- text('binding',info+'。本机无法核实网易账号绑定状态。')
+ text('binding',info+'。此处仅反映本机规则，账号绑定与游戏状态请前往「游戏加速」页查看。')
  for(const [key,items] of [['accelerated',active],['peers',data.devices.filter(d=>!d.Rule)]]){
   const box=el(key)
   box.replaceChildren()
@@ -273,23 +797,49 @@ async function clients(){
     id.append(count)
    }
    const btn=document.createElement('button')
-   btn.textContent=latencies[d.IP]||'测延迟'
+   btn.textContent=latencies[d.IP]||'本机 Ping'
    btn.onclick=()=>measure(d.IP,btn)
    row.append(id,btn)
    box.append(row)
   }
-  if(!items.length&&key==='peers')box.textContent='尚未发现其他设备'
+  if(!items.length){
+   const empty=document.createElement('div')
+   empty.className='empty-note'
+   empty.textContent=key==='peers'?'尚未发现其他局域网设备':'当前未检测到带 UU 规则的设备'
+   box.append(empty)
+  }
  }
 }
-function selectPane(key){
+function paneFromHash(){
+ const h=(location.hash||'').replace(/^#/,'')
+ return PANE_TITLES[h]?h:'home'
+}
+function selectPane(key,updateHash=true){
+ if(!PANE_TITLES[key])key='home'
  selected=key
  document.querySelectorAll('.pane').forEach(d=>d.hidden=d.id!==key)
- document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===key))
+ document.querySelectorAll('[data-tab]').forEach(b=>{
+  if(b.classList.contains('brand')||b.classList.contains('topbar-brand-mobile'))return
+  const isAct=b.dataset.tab===key
+  b.classList.toggle('active',isAct)
+  if(isAct)b.setAttribute('aria-current','page')
+  else b.removeAttribute('aria-current')
+ })
+ text('paneTitle',PANE_TITLES[key])
+ if(updateHash&&location.hash!=='#'+key){
+  try{history.replaceState(null,'','#'+key)}catch{}
+ }
  if(key==='home')sample()
  if(key==='net'&&!netLoaded)loadNetwork().catch(e=>message(e.message))
  if(key==='clients')clients().catch(e=>message(e.message))
 }
-document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>selectPane(b.dataset.tab))
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=e=>{
+ if(b.tagName==='A')e.preventDefault()
+ selectPane(b.dataset.tab)
+})
+window.addEventListener('hashchange',()=>{
+ if(!el('dashboard').hidden)selectPane(paneFromHash(),false)
+})
 el('scan').onclick=()=>clients().catch(e=>message(e.message))
 el('start').onclick=()=>run('start',{})
 el('stop').onclick=()=>{if(confirm('停止插件将中断所有正在加速的设备，继续吗？'))run('stop',{})}
@@ -386,26 +936,28 @@ for(const [id,path,word] of [['flash','upgrade','UPGRADE'],['power','reboot','RE
   })
  }
 }
-
-function message(text=''){
- el('message').textContent=text
- el('message').hidden=!text
+function message(msg=''){
+ el('message').textContent=msg
+ el('message').hidden=!msg
+ el('authMessage').textContent=msg
+ el('authMessage').hidden=!msg
 }
 async function request(path,data){
  const res=await fetch('/'+path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
  if(!res.ok)throw Error((await res.text()).trim())
  if(res.status!==204)return res.json()
 }
+let initialPaneApplied=false
 async function refresh(){
  const d=await request('status')
- document.querySelector('main').classList.toggle('auth',!d.authenticated)
- el('auth').hidden=d.authenticated
- el('dashboard').hidden=el('logout').hidden=!d.authenticated
+ el('authShell').hidden=d.authenticated
+ el('dashboard').hidden=el('logout').hidden=el('logoutMobile').hidden=!d.authenticated
  if(!d.authenticated){
   setup=d.setup
+  initialPaneApplied=false
   netLoaded=false;last=null;samples=[];latencies={};showTunnel(null)
   el('pw').reset();el('upload').reset()
-  stage(null);notify();selectPane('home')
+  stage(null);notify();selectPane('home',false)
   for(const id of ['lan','sn','logs','version','wan','firmware'])el(id).textContent=''
   el('repeat').hidden=!setup
   el('confirm').required=setup
@@ -420,11 +972,25 @@ async function refresh(){
  el('version').textContent='网易 UU · '+d.version
  el('state').textContent=d.running?'插件运行中':'插件未运行'
  el('state').className=d.running?'on':''
+ el('railDot').classList.toggle('on',Boolean(d.running))
+ const pill=el('topStatePill')
+ pill.textContent=d.running?'插件运行中':'未运行'
+ pill.className='pill hide-xs '+(d.running?'ok':'warn')
  el('start').hidden=d.running
  el('stop').hidden=!d.running
  el('pending').hidden=!d.pending
- el('gamesLink').hidden=!d.gameControl
+ const hasGC=Boolean(d.gameControl)
+ el('gamesLink').hidden=!hasGC
+ el('railGamesLink').hidden=!hasGC
+ el('railAccGroup').hidden=!hasGC
+ el('homeGamesLink').hidden=!hasGC
+ el('mobGamesLink').hidden=!hasGC
+ document.querySelector('.mobile-nav').style.gridTemplateColumns=hasGC?'repeat(5,minmax(0,1fr))':'repeat(4,minmax(0,1fr))'
  text('seconds',d.pending)
+ if(!initialPaneApplied){
+  initialPaneApplied=true
+  selectPane(paneFromHash(),false)
+ }
  if(!last)setTimeout(sample,50)
  await clients()
  el('updated').textContent='更新于 '+new Date().toLocaleTimeString()
@@ -432,7 +998,7 @@ async function refresh(){
 async function run(path,data){
  if(busy)return
  busy=true
- document.querySelectorAll('button').forEach(b=>b.disabled=true)
+ document.querySelectorAll('button:not(.theme-toggle):not(#railToggle)').forEach(b=>b.disabled=true)
  if(path){message();notify()}
  try{
   if(path){
@@ -445,7 +1011,7 @@ async function run(path,data){
   message(e.message)
   if(path)await refresh().catch(()=>{})
  }finally{
-  document.querySelectorAll('button').forEach(b=>b.disabled=false)
+  document.querySelectorAll('button:not(.theme-toggle):not(#railToggle)').forEach(b=>b.disabled=false)
   busy=false
  }
 }
@@ -456,6 +1022,7 @@ el('auth').onsubmit=e=>{
  run(setup?'setup':'login',{username:'root',password})
 }
 el('logout').onclick=()=>run('logout',{})
+el('logoutMobile').onclick=()=>run('logout',{})
 el('restart').onclick=()=>{if(confirm('重启会中断正在进行的加速，继续吗？'))run('restart',{})}
 el('update').onclick=()=>{if(confirm('有新版时将更新并重启 UU 插件，继续吗？'))run('update',{})}
 run()

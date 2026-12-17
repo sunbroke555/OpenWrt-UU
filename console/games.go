@@ -30,22 +30,30 @@ type gameAccDetail struct {
 	AccToGame      int     `json:"accToGame,omitempty"`
 }
 
+type gameInfo struct {
+	Icon   string `json:"icon,omitempty"`
+	Letter string `json:"letter,omitempty"`
+	Hot    int    `json:"hot,omitempty"`
+	Search string `json:"search,omitempty"`
+}
+
 type gameDevice struct {
-	ID            string         `json:"id"`
-	Name          string         `json:"name"`
-	IP            string         `json:"ip"`
-	Online        bool           `json:"online"`
-	OnlineUnknown bool           `json:"onlineUnknown,omitempty"`
-	Active        string         `json:"active"` // empty only when idle
-	ActiveRoute   *gameRoute     `json:"activeRoute,omitempty"`
-	AccDetail     *gameAccDetail `json:"accDetail,omitempty"`
-	AccDuration   int64          `json:"accDuration"`
-	HasDuration   bool           `json:"hasDuration,omitempty"`
-	AutoAcc       bool           `json:"autoAcc,omitempty"`
-	Favorite      bool           `json:"favorite,omitempty"`
-	RoutesError   bool           `json:"routesError,omitempty"`
-	Revision      string         `json:"revision"`
-	Routes        []gameRoute    `json:"routes"`
+	ID            string              `json:"id"`
+	Name          string              `json:"name"`
+	IP            string              `json:"ip"`
+	Online        bool                `json:"online"`
+	OnlineUnknown bool                `json:"onlineUnknown,omitempty"`
+	Active        string              `json:"active"` // empty only when idle
+	ActiveRoute   *gameRoute          `json:"activeRoute,omitempty"`
+	AccDetail     *gameAccDetail      `json:"accDetail,omitempty"`
+	AccDuration   int64               `json:"accDuration"`
+	HasDuration   bool                `json:"hasDuration,omitempty"`
+	AutoAcc       bool                `json:"autoAcc,omitempty"`
+	Favorite      bool                `json:"favorite,omitempty"`
+	RoutesError   bool                `json:"routesError,omitempty"`
+	Revision      string              `json:"revision"`
+	Routes        []gameRoute         `json:"routes"`
+	GameMeta      map[string]gameInfo `json:"gameMeta,omitempty"`
 }
 
 type gameRouter struct {
