@@ -1023,13 +1023,19 @@ function select(d){
  selectedId=d?d.id:null
  selectedName=d?d.name:''
  el('search').value=''
- letterFilter=''
  el('editDevBox').hidden=true
  el('nodeBox').hidden=true
  nodeListCache=[]
  const list=deviceRoutes(d)
  const userPick=d?choices.get(d.id):null
- route=(userPick&&list.find(r=>r.id===userPick))||list.find(r=>r.id===d?.active)||list[0]||null
+ const freqGames=[...new Set(list.map(r=>r.game))].filter(g=>Number(gameMetaOf(d,g)?.useCount||0)>0)
+ freqGames.sort((a,b)=>{
+  const ma=gameMetaOf(d,a),mb=gameMetaOf(d,b)
+  return (Number(mb?.useCount||0)-Number(ma?.useCount||0))||(Number(mb?.lastUsed||0)-Number(ma?.lastUsed||0))||a.localeCompare(b,'zh-CN')
+ })
+ const topFreqRoute=freqGames.length?list.find(r=>r.game===freqGames[0]):null
+ route=(userPick&&list.find(r=>r.id===userPick))||list.find(r=>r.id===d?.active)||topFreqRoute||list[0]||null
+ letterFilter=freqGames.length&&(!route||freqGames.includes(route.game))?'FREQ':''
  render()
 }
 function renderLetterBar(allNames){
