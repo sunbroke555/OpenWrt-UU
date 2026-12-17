@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1118,5 +1119,38 @@ func TestUUNodeSwitchAndDeviceEdit(t *testing.T) {
 	json.Unmarshal(rec.Body.Bytes(), &st)
 	if st.Devices[0].Platform != "switch" || st.Devices[0].Routes[0].Game != "Switch独占" {
 		t.Fatalf("unexpected reset platform result: %+v", st.Devices[0])
+	}
+}
+
+func TestUUAuthExpiredReturnsNeedsAuth(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/routers/":
+			json.NewEncoder(w).Encode(map[string]any{"status": "uu_sess_logged_out"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u := newUUController()
+	u.baseURL = srv.URL
+	u.configPath = filepath.Join(t.TempDir(), "uu-account.json")
+	if err := os.WriteFile(u.configPath, []byte(`{"uu_sess_id":"1234567890abcdef"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := auth{controller: u}
+
+	rec := httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodGet, "/game-control", nil))
+	if rec.Code != 200 {
+		t.Fatalf("expected 200 with needsAuth on uu_sess_logged_out, got %d %s", rec.Code, rec.Body.String())
+	}
+	var st gameState
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.NeedsAuth {
+		t.Fatalf("expected NeedsAuth=true, got %+v", st)
 	}
 }

@@ -33,6 +33,20 @@ const (
 	uuAppSignKey        = "60c3ccbe5ad4748a579fa80fef7161a6"
 )
 
+var errUUAuthExpired = errors.New("网易 UU 登录已失效，请重新登录")
+
+func uuIsAuthExpiredStatus(status string) bool {
+	s := strings.ToLower(strings.TrimSpace(status))
+	if s == "" || s == "ok" {
+		return false
+	}
+	return strings.Contains(s, "logged_out") ||
+		strings.Contains(s, "invalid_uu_sess") ||
+		strings.Contains(s, "invalid_session") ||
+		strings.Contains(s, "session_expired") ||
+		s == "unauthorized" || s == "need_login" || s == "not_login"
+}
+
 type uuAccountConfig struct {
 	UUSessID    string                       `json:"uu_sess_id"`
 	DeviceID    string                       `json:"device_id,omitempty"`
@@ -1319,6 +1333,8 @@ func (u *uuController) ensureSessionLocked(ctx context.Context) error {
 			if u.cfg.RouterSN == "" {
 				return err
 			}
+		} else if uuIsAuthExpiredStatus(res.Status) {
+			return errUUAuthExpired
 		} else if res.Status == "ok" && len(res.Routers) > 0 {
 			u.routers = res.Routers
 		}
@@ -1382,6 +1398,9 @@ func (u *uuController) ensureSessionLocked(ctx context.Context) error {
 		return err
 	}
 	if loginRes.Status != "" && loginRes.Status != "ok" {
+		if uuIsAuthExpiredStatus(loginRes.Status) {
+			return errUUAuthExpired
+		}
 		return errors.New("绑定路由器会话失败")
 	}
 
@@ -1784,6 +1803,11 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 		return gameState{Devices: []gameDevice{}, NeedsAuth: true}, nil
 	}
 	if err := u.ensureSessionLocked(ctx); err != nil {
+		if errors.Is(err, errUUAuthExpired) {
+			u.sess = ""
+			u.routers = nil
+			return gameState{Devices: []gameDevice{}, NeedsAuth: true}, nil
+		}
 		return gameState{}, err
 	}
 
@@ -1794,22 +1818,42 @@ func (u *uuController) State(ctx context.Context) (gameState, error) {
 			return err
 		}
 		if user.Status != "ok" {
+			if uuIsAuthExpiredStatus(user.Status) {
+				return errUUAuthExpired
+			}
 			return errors.New("userinfo status not ok")
 		}
 		if err := u.doJSON(ctx, http.MethodGet, "/api/devices/", nil, u.cfg.UUSessID, u.sess, &devs); err != nil {
 			return err
 		}
 		if devs.Status != "ok" {
+			if uuIsAuthExpiredStatus(devs.Status) {
+				return errUUAuthExpired
+			}
 			return errors.New("devices status not ok")
 		}
 		return nil
 	}
 	if err := fetch(); err != nil {
+		if errors.Is(err, errUUAuthExpired) {
+			u.sess = ""
+			u.routers = nil
+			return gameState{Devices: []gameDevice{}, NeedsAuth: true}, nil
+		}
 		u.sess = ""
 		if err := u.ensureSessionLocked(ctx); err != nil {
+			if errors.Is(err, errUUAuthExpired) {
+				u.routers = nil
+				return gameState{Devices: []gameDevice{}, NeedsAuth: true}, nil
+			}
 			return gameState{}, err
 		}
 		if err := fetch(); err != nil {
+			if errors.Is(err, errUUAuthExpired) {
+				u.sess = ""
+				u.routers = nil
+				return gameState{Devices: []gameDevice{}, NeedsAuth: true}, nil
+			}
 			return gameState{}, err
 		}
 	}
