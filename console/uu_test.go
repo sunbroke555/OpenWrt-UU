@@ -1275,11 +1275,16 @@ func TestUUGameUsageFrequencyAndRecentList(t *testing.T) {
 }
 
 func TestUUTieredCachingAndLitePolling(t *testing.T) {
+	var hitsMu sync.Mutex
 	hits := make(map[string]int)
 	autoAcc := false
 	rtt := 28
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitsMu.Lock()
 		hits[r.URL.Path]++
+		curAuto := autoAcc
+		curRTT := rtt
+		hitsMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/routers/":
@@ -1291,21 +1296,25 @@ func TestUUTieredCachingAndLitePolling(t *testing.T) {
 		case "/api/userinfo":
 			w.Write([]byte(`{"status":"ok","vip":"yes","remain_seconds":86400,"max_devices":2,"max_devices_auto_acc":2}`))
 		case "/api/status":
-			fmt.Fprintf(w, `{"status":"ok","devices_refresh_interval":3,"device_settings":{"switch-aa:00:00:00:00:01":{"auto_acc":%t}}}`, autoAcc)
+			fmt.Fprintf(w, `{"status":"ok","devices_refresh_interval":3,"device_settings":{"switch-aa:00:00:00:00:01":{"auto_acc":%t}}}`, curAuto)
 		case "/api/devicesetting/all-devices":
-			fmt.Fprintf(w, `{"status":"ok","all_devices":[{"router_name":"客厅","devices":[{"custom":{"auto_acc":%t},"deviceinfo":{"type":"switch","mac":"aa:00:00:00:00:01"}}]}]}`, autoAcc)
+			fmt.Fprintf(w, `{"status":"ok","all_devices":[{"router_name":"客厅","devices":[{"custom":{"auto_acc":%t},"deviceinfo":{"type":"switch","mac":"aa:00:00:00:00:01"}}]}]}`, curAuto)
 		case "/api/devicesetting/auto-acc":
 			var body struct {
 				AutoAcc bool `json:"auto_acc"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			hitsMu.Lock()
 			autoAcc = body.AutoAcc
+			hitsMu.Unlock()
 			w.Write([]byte(`{"status":"ok"}`))
 		case "/api/node/latency/refresh":
+			hitsMu.Lock()
 			rtt = 19
+			hitsMu.Unlock()
 			w.Write([]byte(`{"status":"ok"}`))
 		case "/api/acc-detail":
-			fmt.Fprintf(w, `{"status":"ok","detail":{"acc_node":{"id":"n1","name":"东京01","line_name":"华东专线","latency":%d,"loss":0},"latency":{"display":{"rtt":%d,"loss":0}},"nat_type":"A"}}`, rtt, rtt)
+			fmt.Fprintf(w, `{"status":"ok","detail":{"acc_node":{"id":"n1","name":"东京01","line_name":"华东专线","latency":%d,"loss":0},"latency":{"display":{"rtt":%d,"loss":0}},"nat_type":"A"}}`, curRTT, curRTT)
 		case "/api/devices/":
 			w.Write([]byte(`{"status":"ok","online":true,"devices":[{"acc_status":"acced","name":"Switch","deviceinfo":{"type":"switch","mac":"aa:00:00:00:00:01","ip":"192.168.0.10","hostname":"Switch","acced":true,"acc_duration":120}}],"game_mode_setting":{"device_setting":{"switch-aa:00:00:00:00:01":{"acc_mode":"game","game_id":"g1","game_name":"斯普拉遁3","zone_id":"z1","zone_name":"智能匹配","server_id":"s1","server_name":"所有服务器"}}}}`))
 		case "/api/areas/":
@@ -1431,5 +1440,73 @@ func TestUUTieredCachingAndLitePolling(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &latSt)
 	if latSt.Devices[0].AccDetail == nil || latSt.Devices[0].AccDetail.RTT != 19 {
 		t.Fatalf("expected fresh RTT=19 after refresh-latency invalidation, got %+v", latSt.Devices[0].AccDetail)
+	}
+}
+
+func TestUUReloginPreservesLocalPreferences(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/app/auth":
+			w.Header().Set("Encryption", "false")
+			w.Header().Set("Ntes-UU", "sms-sess-new-001")
+			w.Write([]byte(`{"status":"ok"}`))
+		case "/app/code", "/app/account/login":
+			w.Header().Set("Encryption", "false")
+			w.Write([]byte(`{"status":"ok"}`))
+		case "/api/routers/":
+			w.Write([]byte(`{"status":"ok","routers":[{"sn":"aa:bb:cc:dd:ee:ff.1","friendly_name":"客厅","type":"openwrt","active":true}]}`))
+		case "/api/sess":
+			w.Write([]byte(`{"status":"ok","sess":"sess-relogin"}`))
+		case "/api/login-uu-sess", "/api/status", "/api/devicesetting/all-devices":
+			w.Write([]byte(`{"status":"ok"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "uu-account.json")
+	seed := uuAccountConfig{
+		UUSessID: "old-expired-sess-1234",
+		RouterSN: "aa:bb:cc:dd:ee:ff.1",
+		Pinned:   map[string][]string{"aa:bb:cc:dd:ee:ff.1": {"switch-aa:00:00:00:00:01"}},
+		DeviceTypes: map[string]map[string]string{
+			"aa:bb:cc:dd:ee:ff.1": {"switch-aa:00:00:00:00:01": "ps5"},
+		},
+		GameUsage: map[string]map[string]uuGameUsage{
+			"aa:bb:cc:dd:ee:ff.1|switch-aa:00:00:00:00:01": {"斯普拉遁3": {Count: 7, LastUsed: 1700000000}},
+		},
+	}
+	raw, _ := json.Marshal(seed)
+	if err := os.WriteFile(cfgPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Fresh controller re-logins via Configure (manual uu_sess_id) -> must preserve Pinned, DeviceTypes, GameUsage
+	u1 := newUUController()
+	u1.baseURL = srv.URL
+	u1.configPath = cfgPath
+	u1.lanMAC = func() string { return "aa:bb:cc:dd:ee:ff" }
+	if err := u1.Configure(t.Context(), gameAccountInput{SessID: "manual-new-sess-9999"}); err != nil {
+		t.Fatalf("Configure failed: %v", err)
+	}
+	if len(u1.cfg.Pinned["aa:bb:cc:dd:ee:ff.1"]) != 1 || u1.cfg.DeviceTypes["aa:bb:cc:dd:ee:ff.1"]["switch-aa:00:00:00:00:01"] != "ps5" || u1.cfg.GameUsage["aa:bb:cc:dd:ee:ff.1|switch-aa:00:00:00:00:01"]["斯普拉遁3"].Count != 7 {
+		t.Fatalf("Configure lost local preferences: %+v", u1.cfg)
+	}
+
+	// 2. Another fresh controller re-logins via SMS -> must also preserve Pinned, DeviceTypes, GameUsage
+	u2 := newUUController()
+	u2.baseURL = srv.URL
+	u2.configPath = cfgPath
+	u2.lanMAC = func() string { return "aa:bb:cc:dd:ee:ff" }
+	if err := u2.SendSMSCode(t.Context(), "+86", "13800138000"); err != nil {
+		t.Fatalf("SendSMSCode failed: %v", err)
+	}
+	if err := u2.LoginWithSMS(t.Context(), "+86", "13800138000", "123456", ""); err != nil {
+		t.Fatalf("LoginWithSMS failed: %v", err)
+	}
+	if len(u2.cfg.Pinned["aa:bb:cc:dd:ee:ff.1"]) != 1 || u2.cfg.DeviceTypes["aa:bb:cc:dd:ee:ff.1"]["switch-aa:00:00:00:00:01"] != "ps5" || u2.cfg.GameUsage["aa:bb:cc:dd:ee:ff.1|switch-aa:00:00:00:00:01"]["斯普拉遁3"].Count != 7 {
+		t.Fatalf("LoginWithSMS lost local preferences: %+v", u2.cfg)
 	}
 }

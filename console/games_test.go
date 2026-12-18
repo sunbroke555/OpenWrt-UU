@@ -1,9 +1,11 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -161,5 +163,40 @@ func TestHTTPRedirectHandler(t *testing.T) {
 				t.Fatalf("got Location %q, want %q", rec.Header().Get("Location"), tc.wantLoc)
 			}
 		})
+	}
+}
+
+func TestGzipCompression(t *testing.T) {
+	h := handler("192.0.2.1")
+
+	// With Accept-Encoding: gzip -> compressed HTML with Vary header
+	req := httptest.NewRequest(http.MethodGet, "https://192.0.2.1/", nil)
+	req.Host = "192.0.2.1"
+	req.Header.Set("Accept-Encoding", "gzip, deflate")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if rec.Header().Get("Content-Encoding") != "gzip" || !strings.Contains(rec.Header().Get("Vary"), "Accept-Encoding") {
+		t.Fatalf("expected gzip headers, got %v", rec.Header())
+	}
+	gr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("invalid gzip body: %v", err)
+	}
+	plain, err := io.ReadAll(gr)
+	_ = gr.Close()
+	if err != nil || len(plain) != len(page) || rec.Body.Len() >= len(plain)/2 {
+		t.Fatalf("unexpected gzip result: err=%v plain=%d compressed=%d", err, len(plain), rec.Body.Len())
+	}
+
+	// Without Accept-Encoding -> uncompressed plain response (smoke.py compatibility)
+	reqPlain := httptest.NewRequest(http.MethodGet, "https://192.0.2.1/", nil)
+	reqPlain.Host = "192.0.2.1"
+	recPlain := httptest.NewRecorder()
+	h.ServeHTTP(recPlain, reqPlain)
+	if recPlain.Header().Get("Content-Encoding") != "" || recPlain.Body.Len() != len(page) {
+		t.Fatalf("expected plain body, got enc=%q len=%d", recPlain.Header().Get("Content-Encoding"), recPlain.Body.Len())
 	}
 }

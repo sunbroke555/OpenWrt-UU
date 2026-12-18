@@ -2,6 +2,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -15,6 +16,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math/big"
 	"net"
@@ -22,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -88,9 +91,81 @@ func field(path, name string) string {
 	return ""
 }
 
+var gzipPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	status      int
+	wroteHeader bool
+}
+
+func (g *gzipResponseWriter) skipBody() bool {
+	return g.status == http.StatusNoContent || g.status == http.StatusNotModified || (g.status >= 300 && g.status < 400)
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	g.status = code
+	if g.skipBody() {
+		g.ResponseWriter.WriteHeader(code)
+		return
+	}
+	g.Header().Del("Content-Length")
+	g.Header().Set("Content-Encoding", "gzip")
+	g.Header().Add("Vary", "Accept-Encoding")
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !g.wroteHeader {
+		if g.Header().Get("Content-Type") == "" {
+			g.Header().Set("Content-Type", http.DetectContentType(p))
+		}
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.skipBody() {
+		return g.ResponseWriter.Write(p)
+	}
+	if g.gz == nil {
+		gz := gzipPool.Get().(*gzip.Writer)
+		gz.Reset(g.ResponseWriter)
+		g.gz = gz
+	}
+	return g.gz.Write(p)
+}
+
+func (g *gzipResponseWriter) Close() {
+	if g.gz != nil {
+		_ = g.gz.Close()
+		g.gz.Reset(io.Discard)
+		gzipPool.Put(g.gz)
+		g.gz = nil
+	} else if g.Header().Get("Content-Encoding") == "gzip" {
+		gz := gzipPool.Get().(*gzip.Writer)
+		gz.Reset(g.ResponseWriter)
+		_ = gz.Close()
+		gz.Reset(io.Discard)
+		gzipPool.Put(gz)
+	}
+}
+
 func handler(ip string) http.Handler {
-	a := auth{sessions: make(map[string]session), controller: newUUController()}
+	a := auth{sessions: make(map[string]session), sessionFile: defaultSessionFile, controller: newUUController()}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			gw := &gzipResponseWriter{ResponseWriter: w}
+			defer gw.Close()
+			w = gw
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https://uu.fp.ps.netease.com https://uum.fp.ps.netease.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -125,7 +200,7 @@ func handler(ip string) http.Handler {
 			return
 		}
 		logout := r.Method == "POST" && path == "/logout"
-		ok := a.authorized(r, hash, logout)
+		ok := a.authorizedWithRenew(w, r, hash, logout)
 		if logout {
 			setCookie(w, "", -1)
 			w.WriteHeader(204)

@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +20,9 @@ import (
 )
 
 const cookieName = "__Host-uu"
-const ttl = time.Hour
+const ttl = 30 * 24 * time.Hour
+const renewWindow = 24 * time.Hour
+const defaultSessionFile = "/etc/uu-console-sessions.json"
 
 func token(n int) string {
 	b := make([]byte, n)
@@ -75,29 +79,104 @@ func enableSSH(ctx context.Context) error {
 
 type credentials struct{ Username, Password string }
 type session struct {
-	hash    string
-	expires time.Time
+	Hash    string    `json:"hash"`
+	Expires time.Time `json:"expires"`
 }
 type auth struct {
-	controller gameController
-	mu         sync.Mutex
-	sessions   map[string]session
-	failures   int
-	blocked    time.Time
+	controller     gameController
+	sessionFile    string
+	mu             sync.Mutex
+	sessions       map[string]session
+	sessionsLoaded bool
+	failures       int
+	blocked        time.Time
 }
 
-func (a *auth) authorized(r *http.Request, hash string, logout bool) bool {
+func (a *auth) loadSessionsLocked() {
+	if a.sessions == nil {
+		a.sessions = make(map[string]session)
+	}
+	if a.sessionFile == "" || a.sessionsLoaded {
+		return
+	}
+	a.sessionsLoaded = true
+	raw, err := os.ReadFile(a.sessionFile)
+	if err != nil {
+		return
+	}
+	var saved map[string]session
+	if json.Unmarshal(raw, &saved) != nil {
+		return
+	}
+	now := time.Now()
+	for id, s := range saved {
+		if id != "" && s.Hash != "" && s.Expires.After(now) {
+			a.sessions[id] = s
+		}
+	}
+}
+
+func (a *auth) persistSessionsLocked() {
+	if a.sessionFile == "" {
+		return
+	}
+	if len(a.sessions) == 0 {
+		_ = os.Remove(a.sessionFile)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(a.sessionFile), 0755); err != nil {
+		return
+	}
+	raw, err := json.Marshal(a.sessions)
+	if err != nil {
+		return
+	}
+	tmp := a.sessionFile + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, a.sessionFile); err != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+func (a *auth) checkSession(r *http.Request, hash string, logout bool) (bool, string) {
 	c, err := r.Cookie(cookieName)
 	if err != nil || hash == "" {
-		return false
+		return false, ""
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.loadSessionsLocked()
 	s, ok := a.sessions[c.Value]
-	if logout || s.hash != hash || !s.expires.After(time.Now()) {
-		delete(a.sessions, c.Value)
+	now := time.Now()
+	if !ok || logout || s.Hash != hash || !s.Expires.After(now) {
+		if ok {
+			delete(a.sessions, c.Value)
+			a.persistSessionsLocked()
+		}
+		return false, ""
 	}
-	return ok && s.hash == hash && s.expires.After(time.Now())
+	if s.Expires.Sub(now) < ttl-renewWindow {
+		s.Expires = now.Add(ttl)
+		a.sessions[c.Value] = s
+		a.persistSessionsLocked()
+		return true, c.Value
+	}
+	return true, ""
+}
+
+func (a *auth) authorized(r *http.Request, hash string, logout bool) bool {
+	ok, _ := a.checkSession(r, hash, logout)
+	return ok
+}
+
+func (a *auth) authorizedWithRenew(w http.ResponseWriter, r *http.Request, hash string, logout bool) bool {
+	ok, renewed := a.checkSession(r, hash, logout)
+	if ok && renewed != "" {
+		setCookie(w, renewed, int(ttl.Seconds()))
+	}
+	return ok
 }
 
 func (a *auth) login(ctx context.Context, w http.ResponseWriter, c credentials, setup bool) {
@@ -146,8 +225,9 @@ func (a *auth) login(ctx context.Context, w http.ResponseWriter, c credentials, 
 		}
 	}
 	a.failures = 0
+	a.loadSessionsLocked()
 	for k, s := range a.sessions {
-		if !s.expires.After(now) || s.hash != hash {
+		if !s.Expires.After(now) || s.Hash != hash {
 			delete(a.sessions, k)
 		}
 	}
@@ -155,7 +235,8 @@ func (a *auth) login(ctx context.Context, w http.ResponseWriter, c credentials, 
 		clear(a.sessions)
 	}
 	id := token(32)
-	a.sessions[id] = session{hash, now.Add(ttl)}
+	a.sessions[id] = session{Hash: hash, Expires: now.Add(ttl)}
+	a.persistSessionsLocked()
 	setCookie(w, id, int(ttl.Seconds()))
 	w.WriteHeader(http.StatusNoContent)
 }

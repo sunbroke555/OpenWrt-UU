@@ -703,16 +703,19 @@ func (u *uuController) LoginWithSMS(ctx context.Context, countryCode, mobile, co
 		return errors.New("验证码登录失败")
 	}
 
+	_ = u.loadConfigLocked()
 	sessID := u.pendingSessID
 	if hdrSess != "" {
 		sessID = hdrSess
 	}
 	devID := u.pendingDeviceID
 	if err := u.saveConfigLocked(uuAccountConfig{
-		UUSessID: sessID,
-		DeviceID: devID,
-		RouterSN: sn,
-		Pinned:   u.cfg.Pinned,
+		UUSessID:    sessID,
+		DeviceID:    devID,
+		RouterSN:    sn,
+		Pinned:      u.cfg.Pinned,
+		DeviceTypes: u.cfg.DeviceTypes,
+		GameUsage:   u.cfg.GameUsage,
 	}, false); err != nil {
 		return err
 	}
@@ -1434,6 +1437,7 @@ func (u *uuController) Configure(ctx context.Context, in gameAccountInput) error
 
 	var cfg uuAccountConfig
 	if !in.Clear {
+		_ = u.loadConfigLocked()
 		sessID := strings.TrimSpace(in.SessID)
 		if len(sessID) < 8 || len(sessID) > 128 || strings.ContainsAny(sessID, "\r\n\x00 ") {
 			return errors.New("uu_sess_id 格式无效")
@@ -1442,7 +1446,13 @@ func (u *uuController) Configure(ctx context.Context, in gameAccountInput) error
 		if strings.ContainsAny(sn, "\r\n\x00 ") {
 			return errors.New("路由器 SN 格式无效")
 		}
-		cfg = uuAccountConfig{UUSessID: sessID, RouterSN: sn}
+		cfg = uuAccountConfig{
+			UUSessID:    sessID,
+			RouterSN:    sn,
+			Pinned:      u.cfg.Pinned,
+			DeviceTypes: u.cfg.DeviceTypes,
+			GameUsage:   u.cfg.GameUsage,
+		}
 	}
 
 	if err := u.saveConfigLocked(cfg, in.Clear); err != nil {
@@ -1739,30 +1749,11 @@ func uuUsToMs(v int) int {
 	return (v + 500) / 1000
 }
 
-func (u *uuController) fetchAccDetailCachedLocked(ctx context.Context, deviceKey, active string, info uuDeviceInfo, forceRefresh bool) *gameAccDetail {
-	cacheKey := u.routerSN + "|" + deviceKey + "|" + active
-	if !forceRefresh {
-		if c, ok := u.accDetails[cacheKey]; ok && time.Since(c.fetchedAt) < uuAccDetailTTL && c.detail != nil && c.detail.RTT > 0 {
-			cp := *c.detail
-			return &cp
-		}
-	}
-	detail := u.fetchAccDetailLocked(ctx, info)
-	if detail != nil && detail.RTT > 0 {
-		if u.accDetails == nil {
-			u.accDetails = make(map[string]uuAccDetailCache)
-		}
-		cp := *detail
-		u.accDetails[cacheKey] = uuAccDetailCache{detail: &cp, fetchedAt: time.Now()}
-	}
-	return detail
-}
-
-func (u *uuController) fetchAccDetailLocked(ctx context.Context, info uuDeviceInfo) *gameAccDetail {
+func (u *uuController) fetchAccDetailRaw(ctx context.Context, info uuDeviceInfo, uuSessID, sess string) *gameAccDetail {
 	var resp uuAccDetailResp
 	if err := u.doJSON(ctx, http.MethodPost, "/api/acc-detail", map[string]any{
 		"deviceinfo": info,
-	}, u.cfg.UUSessID, u.sess, &resp); err != nil || resp.Status != "ok" {
+	}, uuSessID, sess, &resp); err != nil || resp.Status != "ok" {
 		return nil
 	}
 	d := resp.Detail
@@ -1831,10 +1822,7 @@ func trimRunes(s string, max int) string {
 	return string(r[:max])
 }
 
-func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) (uuCatalogCache, error) {
-	if c, ok := u.catalog[platform]; ok && time.Since(c.fetchedAt) < uuCatalogTTL {
-		return c, nil
-	}
+func (u *uuController) fetchCatalogRaw(ctx context.Context, platform, uuSessID, sess string) (uuCatalogCache, error) {
 	var resp struct {
 		Status   string `json:"status"`
 		GameList map[string]map[string][]struct {
@@ -1854,8 +1842,28 @@ func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) 
 			ServerName string `json:"server_name"`
 		} `json:"serverlist"`
 	}
-	if err := u.doJSON(ctx, http.MethodGet, "/api/gamelist?platform="+url.QueryEscape(platform), nil, u.cfg.UUSessID, u.sess, &resp); err != nil {
-		return uuCatalogCache{}, err
+	var areaResp struct {
+		Status string `json:"status"`
+		Areas  []struct {
+			Name      string `json:"name"`
+			Display   string `json:"display"`
+			LargeIcon string `json:"large_icon"`
+		} `json:"areas"`
+	}
+	var gameErr, areaErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		gameErr = u.doJSON(ctx, http.MethodGet, "/api/gamelist?platform="+url.QueryEscape(platform), nil, uuSessID, sess, &resp)
+	}()
+	go func() {
+		defer wg.Done()
+		areaErr = u.doJSON(ctx, http.MethodGet, "/api/areas/?platform="+url.QueryEscape(platform), nil, uuSessID, sess, &areaResp)
+	}()
+	wg.Wait()
+	if gameErr != nil {
+		return uuCatalogCache{}, gameErr
 	}
 	if resp.Status != "ok" {
 		return uuCatalogCache{}, errors.New("获取游戏列表失败")
@@ -1882,16 +1890,8 @@ func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) 
 	routes := make([]gameRoute, 0)
 	meta := make(map[string]gameInfo)
 
-	// Fetch official whole-console area acceleration options (e.g., Switch/PS/Xbox).
-	var areaResp struct {
-		Status string `json:"status"`
-		Areas  []struct {
-			Name      string `json:"name"`
-			Display   string `json:"display"`
-			LargeIcon string `json:"large_icon"`
-		} `json:"areas"`
-	}
-	if err := u.doJSON(ctx, http.MethodGet, "/api/areas/?platform="+url.QueryEscape(platform), nil, u.cfg.UUSessID, u.sess, &areaResp); err == nil && areaResp.Status == "ok" && len(areaResp.Areas) > 0 {
+	// Merge official whole-console area acceleration options (e.g., Switch/PS/Xbox).
+	if areaErr == nil && areaResp.Status == "ok" && len(areaResp.Areas) > 0 {
 		var areaIcon string
 		var searchTerms []string
 		seenArea := make(map[string]bool)
@@ -1987,15 +1987,25 @@ func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) 
 	}
 	version := platform + "-" + hex.EncodeToString(h.Sum(nil)[:6])
 
-	c := uuCatalogCache{
+	return uuCatalogCache{
 		version:    version,
 		routes:     routes,
 		meta:       meta,
 		zoneAuto:   zoneAuto,
 		serverAuto: serverAuto,
 		fetchedAt:  time.Now(),
+	}, nil
+}
+
+func (u *uuController) fetchCatalogLocked(ctx context.Context, platform string) (uuCatalogCache, error) {
+	if c, ok := u.catalog[platform]; ok && time.Since(c.fetchedAt) < uuCatalogTTL {
+		return c, nil
 	}
-	if len(routes) > 0 {
+	c, err := u.fetchCatalogRaw(ctx, platform, u.cfg.UUSessID, u.sess)
+	if err != nil {
+		return uuCatalogCache{}, err
+	}
+	if len(c.routes) > 0 {
 		if u.catalog == nil {
 			u.catalog = make(map[string]uuCatalogCache)
 		}
@@ -2040,9 +2050,22 @@ func (u *uuController) StateWithRefresh(ctx context.Context, forceRefresh bool) 
 	var devs uuDevicesResp
 	needUser := forceRefresh || u.userFetchedAt.IsZero() || time.Since(u.userFetchedAt) >= uuUserInfoTTL
 	fetch := func() error {
+		uuSessID, sess := u.cfg.UUSessID, u.sess
+		var userErr, devsErr error
 		if needUser {
-			if err := u.doJSON(ctx, http.MethodGet, "/api/userinfo", nil, u.cfg.UUSessID, u.sess, &user); err != nil {
-				return err
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				userErr = u.doJSON(ctx, http.MethodGet, "/api/userinfo", nil, uuSessID, sess, &user)
+			}()
+			go func() {
+				defer wg.Done()
+				devsErr = u.doJSON(ctx, http.MethodGet, "/api/devices/", nil, uuSessID, sess, &devs)
+			}()
+			wg.Wait()
+			if userErr != nil {
+				return userErr
 			}
 			if user.Status != "ok" {
 				if uuIsAuthExpiredStatus(user.Status) {
@@ -2052,9 +2075,10 @@ func (u *uuController) StateWithRefresh(ctx context.Context, forceRefresh bool) 
 			}
 		} else {
 			user = u.cachedUser
+			devsErr = u.doJSON(ctx, http.MethodGet, "/api/devices/", nil, uuSessID, sess, &devs)
 		}
-		if err := u.doJSON(ctx, http.MethodGet, "/api/devices/", nil, u.cfg.UUSessID, u.sess, &devs); err != nil {
-			return err
+		if devsErr != nil {
+			return devsErr
 		}
 		if devs.Status != "ok" {
 			if uuIsAuthExpiredStatus(devs.Status) {
@@ -2092,28 +2116,173 @@ func (u *uuController) StateWithRefresh(ctx context.Context, forceRefresh bool) 
 		}
 	}
 
-	// Tiered cache for /api/status (per-device auto_acc & refresh interval, 2m TTL, invalidated on SetAutoAcc/SwitchRouter).
+	// Wave 2: concurrently refresh any uncached/expired read-only endpoints + LAN online probe.
+	uuSessID, sess, routerSN := u.cfg.UUSessID, u.sess, u.routerSN
+	needStatus := forceRefresh || u.statusFetchedAt.IsZero() || time.Since(u.statusFetchedAt) >= uuStatusTTL
+	needAllDev := forceRefresh || u.allDevFetchedAt.IsZero() || time.Since(u.allDevFetchedAt) >= uuAllDevicesTTL
+
 	var statusResp uuStatusResp
-	if !forceRefresh && !u.statusFetchedAt.IsZero() && time.Since(u.statusFetchedAt) < uuStatusTTL {
-		statusResp = u.cachedStatus
-	} else {
-		if err := u.doJSON(ctx, http.MethodGet, "/api/status", nil, u.cfg.UUSessID, u.sess, &statusResp); err == nil && (statusResp.Status == "ok" || statusResp.Status == "") {
+	var statusErr error
+	var allDevs uuAllDevicesResp
+	var allDevErr error
+	var probedOnline map[string]bool
+	probedOK := false
+
+	needProbe := false
+	var probeInfos []uuDeviceInfo
+	if devs.Online && u.lanOnline != nil {
+		mac := strings.ToLower(strings.TrimSpace(u.lanMAC()))
+		if mac == "" || strings.HasPrefix(strings.ToLower(routerSN), mac) {
+			needProbe = true
+			probeInfos = make([]uuDeviceInfo, 0, len(devs.Devices))
+			for _, d := range devs.Devices {
+				probeInfos = append(probeInfos, d.DeviceInfo)
+			}
+		}
+	}
+
+	type catJob struct {
+		platform string
+		cat      uuCatalogCache
+		err      error
+	}
+	type recentJob struct {
+		platform string
+		cacheKey string
+		games    []string
+		ok       bool
+	}
+	type detailJob struct {
+		cacheKey string
+		info     uuDeviceInfo
+		detail   *gameAccDetail
+	}
+	seenCatPlat := make(map[string]bool)
+	seenRecPlat := make(map[string]bool)
+	seenDetail := make(map[string]bool)
+	var catJobs []catJob
+	var recentJobs []recentJob
+	var detailJobs []detailJob
+
+	for _, d := range devs.Devices {
+		key := uuDeviceKey(d.DeviceInfo)
+		effPlatform := u.effectivePlatformLocked(key, d.DeviceInfo.Type)
+		if effPlatform != "" {
+			if !seenCatPlat[effPlatform] {
+				seenCatPlat[effPlatform] = true
+				if c, ok := u.catalog[effPlatform]; !ok || time.Since(c.fetchedAt) >= uuCatalogTTL {
+					catJobs = append(catJobs, catJob{platform: effPlatform})
+				}
+			}
+			if !seenRecPlat[effPlatform] {
+				seenRecPlat[effPlatform] = true
+				rk := routerSN + "|" + effPlatform
+				if forceRefresh {
+					recentJobs = append(recentJobs, recentJob{platform: effPlatform, cacheKey: rk})
+				} else if c, ok := u.recent[rk]; !ok || time.Since(c.fetchedAt) >= uuRecentTTL {
+					recentJobs = append(recentJobs, recentJob{platform: effPlatform, cacheKey: rk})
+				}
+			}
+		}
+		if d.AccStatus == "acced" || d.DeviceInfo.Acced {
+			ds := devs.GameModeSetting.DeviceSetting[key]
+			active := "active"
+			switch {
+			case ds.AccMode == "game" && ds.GameID != "" && ds.ZoneID != "" && ds.ServerID != "":
+				active = ds.GameID + "|" + ds.ZoneID + "|" + ds.ServerID
+			case ds.AccMode == "area" && ds.AreaName != "":
+				active = "area|" + ds.AreaName
+			}
+			dk := routerSN + "|" + key + "|" + active
+			if !seenDetail[dk] {
+				seenDetail[dk] = true
+				c, ok := u.accDetails[dk]
+				if forceRefresh || !ok || time.Since(c.fetchedAt) >= uuAccDetailTTL || c.detail == nil || c.detail.RTT <= 0 {
+					detailJobs = append(detailJobs, detailJob{cacheKey: dk, info: d.DeviceInfo})
+				}
+			}
+		}
+	}
+
+	var wg sync.WaitGroup
+	if needStatus {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			statusErr = u.doJSON(ctx, http.MethodGet, "/api/status", nil, uuSessID, sess, &statusResp)
+		}()
+	}
+	if needAllDev {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			allDevErr = u.doJSON(ctx, http.MethodGet, "/api/devicesetting/all-devices", nil, uuSessID, sess, &allDevs)
+		}()
+	}
+	if needProbe {
+		lanOnlineFn := u.lanOnline
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			probedOnline, probedOK = lanOnlineFn(ctx, probeInfos)
+		}()
+	}
+	for i := range catJobs {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			catJobs[idx].cat, catJobs[idx].err = u.fetchCatalogRaw(ctx, catJobs[idx].platform, uuSessID, sess)
+		}(i)
+	}
+	for i := range recentJobs {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			var resp struct {
+				Status   string `json:"status"`
+				GameList []struct {
+					GameName string `json:"game_name"`
+				} `json:"gamelist"`
+			}
+			if err := u.doJSON(ctx, http.MethodGet, "/api/recent-acc-gamelist?device_type="+url.QueryEscape(recentJobs[idx].platform), nil, uuSessID, sess, &resp); err == nil {
+				seen := make(map[string]bool)
+				out := make([]string, 0, len(resp.GameList))
+				for _, g := range resp.GameList {
+					name := strings.TrimSpace(g.GameName)
+					if name != "" && !seen[name] {
+						seen[name] = true
+						out = append(out, name)
+					}
+				}
+				recentJobs[idx].games = out
+				recentJobs[idx].ok = true
+			}
+		}(i)
+	}
+	for i := range detailJobs {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			detailJobs[idx].detail = u.fetchAccDetailRaw(ctx, detailJobs[idx].info, uuSessID, sess)
+		}(i)
+	}
+	wg.Wait()
+
+	// Commit Wave 2 results back to controller caches under u.mu.
+	if needStatus {
+		if statusErr == nil && (statusResp.Status == "ok" || statusResp.Status == "") {
 			u.cachedStatus = statusResp
 			u.statusFetchedAt = time.Now()
 		} else if !u.statusFetchedAt.IsZero() {
 			statusResp = u.cachedStatus
 		}
+	} else {
+		statusResp = u.cachedStatus
 	}
 
-	// Tiered cache for /api/devicesetting/all-devices (cloud auto_acc fallback, 10m TTL, invalidated on SetAutoAcc/SwitchRouter).
 	cloudAutoAcc := make(map[string]bool)
-	if !forceRefresh && !u.allDevFetchedAt.IsZero() && time.Since(u.allDevFetchedAt) < uuAllDevicesTTL {
-		for k, v := range u.cachedAutoAcc {
-			cloudAutoAcc[k] = v
-		}
-	} else {
-		var allDevs uuAllDevicesResp
-		if err := u.doJSON(ctx, http.MethodGet, "/api/devicesetting/all-devices", nil, u.cfg.UUSessID, u.sess, &allDevs); err == nil && allDevs.Status == "ok" {
+	if needAllDev {
+		if allDevErr == nil && allDevs.Status == "ok" {
 			for _, grp := range allDevs.AllDevices {
 				for _, d := range grp.Devices {
 					k := uuDeviceKey(d.DeviceInfo)
@@ -2133,10 +2302,47 @@ func (u *uuController) StateWithRefresh(ctx context.Context, forceRefresh bool) 
 				cloudAutoAcc[k] = v
 			}
 		}
+	} else {
+		for k, v := range u.cachedAutoAcc {
+			cloudAutoAcc[k] = v
+		}
+	}
+
+	failedPlatforms := make(map[string]bool)
+	for _, cj := range catJobs {
+		if cj.err != nil {
+			failedPlatforms[cj.platform] = true
+			continue
+		}
+		if len(cj.cat.routes) > 0 {
+			if u.catalog == nil {
+				u.catalog = make(map[string]uuCatalogCache)
+			}
+			u.catalog[cj.platform] = cj.cat
+		}
+	}
+	for _, rj := range recentJobs {
+		if rj.ok {
+			if u.recent == nil {
+				u.recent = make(map[string]uuRecentCache)
+			}
+			u.recent[rj.cacheKey] = uuRecentCache{games: rj.games, fetchedAt: time.Now()}
+		}
+	}
+	fetchedDetails := make(map[string]*gameAccDetail, len(detailJobs))
+	for _, dj := range detailJobs {
+		fetchedDetails[dj.cacheKey] = dj.detail
+		if dj.detail != nil && dj.detail.RTT > 0 {
+			if u.accDetails == nil {
+				u.accDetails = make(map[string]uuAccDetailCache)
+			}
+			cp := *dj.detail
+			u.accDetails[dj.cacheKey] = uuAccDetailCache{detail: &cp, fetchedAt: time.Now()}
+		}
 	}
 
 	// Local pins are strictly router-scoped and never implicitly fall back to cloud groups.
-	pinScope := u.routerSN
+	pinScope := routerSN
 	if pinScope == "" {
 		pinScope = "_default"
 	}
@@ -2145,22 +2351,6 @@ func (u *uuController) StateWithRefresh(ctx context.Context, forceRefresh bool) 
 		localPins[f] = true
 	}
 
-	// Determine per-device online state on local br-lan when managing the local router.
-	var probedOnline map[string]bool
-	probedOK := false
-	if devs.Online && u.lanOnline != nil {
-		mac := strings.ToLower(strings.TrimSpace(u.lanMAC()))
-		isLocalRouter := mac == "" || strings.HasPrefix(strings.ToLower(u.routerSN), mac)
-		if isLocalRouter {
-			infos := make([]uuDeviceInfo, 0, len(devs.Devices))
-			for _, d := range devs.Devices {
-				infos = append(infos, d.DeviceInfo)
-			}
-			probedOnline, probedOK = u.lanOnline(ctx, infos)
-		}
-	}
-
-	failedPlatforms := make(map[string]bool)
 	out := make([]gameDevice, 0, len(devs.Devices))
 	for _, d := range devs.Devices {
 		key := uuDeviceKey(d.DeviceInfo)
@@ -2204,7 +2394,13 @@ func (u *uuController) StateWithRefresh(ctx context.Context, forceRefresh bool) 
 				accDuration = int64(*d.AccPeriod)
 				hasDuration = true
 			}
-			accDetail = u.fetchAccDetailCachedLocked(ctx, key, active, d.DeviceInfo, forceRefresh)
+			dk := routerSN + "|" + key + "|" + active
+			if dVal, ok := fetchedDetails[dk]; ok {
+				accDetail = dVal
+			} else if c, ok := u.accDetails[dk]; ok && c.detail != nil {
+				cp := *c.detail
+				accDetail = &cp
+			}
 		}
 
 		routes := make([]gameRoute, 0)
@@ -2215,7 +2411,7 @@ func (u *uuController) StateWithRefresh(ctx context.Context, forceRefresh bool) 
 		if effPlatform != "" {
 			if failedPlatforms[effPlatform] {
 				routesError = true
-			} else if cat, err := u.fetchCatalogLocked(ctx, effPlatform); err == nil {
+			} else if cat, ok := u.catalog[effPlatform]; ok {
 				if cat.routes != nil {
 					routes = cat.routes
 				}
@@ -2226,9 +2422,6 @@ func (u *uuController) StateWithRefresh(ctx context.Context, forceRefresh bool) 
 						gameMeta[k] = v
 					}
 				}
-			} else {
-				failedPlatforms[effPlatform] = true
-				routesError = true
 			}
 		}
 
@@ -2256,7 +2449,12 @@ func (u *uuController) StateWithRefresh(ctx context.Context, forceRefresh bool) 
 
 		// Merge persisted usage frequency + NetEase cloud recent games into per-device gameMeta.
 		usageMap := u.cfg.GameUsage[obsKey]
-		recentGames := u.fetchRecentGamesLocked(ctx, effPlatform, forceRefresh)
+		var recentGames []string
+		if effPlatform != "" {
+			if rc, ok := u.recent[routerSN+"|"+effPlatform]; ok {
+				recentGames = rc.games
+			}
+		}
 		if len(usageMap) > 0 || len(recentGames) > 0 {
 			if gameMeta == nil {
 				gameMeta = make(map[string]gameInfo)

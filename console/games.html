@@ -1468,7 +1468,17 @@ async function run(action,forceRefresh=false){
  }
 }
 setInterval(()=>{if(!document.hidden)updateDuration()},1000)
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)updateDuration()})
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden)return
+ updateDuration()
+ if(model&&!model.needsAuth&&!busy&&!pollInFlight&&el('authBox').hidden&&el('editDevBox').hidden&&el('nodeBox').hidden){
+  const minGap=Math.max(5,Math.min(60,Number(model.refreshInterval)||10))*1000
+  if(!lastSyncMs||Date.now()-lastSyncMs>=minGap){
+   cancelPoll()
+   runSilentSync(epoch)
+  }
+ }
+})
 let codeWait=0,codeTimer=0
 function updateCodeBtn(){
  const btn=el('sendCodeBtn')

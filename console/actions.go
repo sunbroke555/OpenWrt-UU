@@ -37,6 +37,7 @@ func (a *auth) password(ctx context.Context, old, new string) error {
 		return errors.New("密码修改失败")
 	}
 	clear(a.sessions)
+	a.persistSessionsLocked()
 	return nil
 }
 
