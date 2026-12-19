@@ -781,6 +781,7 @@ func (u *uuController) SetAutoAcc(ctx context.Context, deviceID string, enabled 
 	if err := u.doJSON(ctx, http.MethodGet, "/api/devices/", nil, u.cfg.UUSessID, u.sess, &devs); err != nil {
 		return err
 	}
+	devs.Devices = dedupeUUDevices(devs.Devices)
 	var target *uuDeviceInfo
 	for _, d := range devs.Devices {
 		if uuDeviceKey(d.DeviceInfo) == deviceID {
@@ -993,6 +994,7 @@ func (u *uuController) findDeviceLocked(ctx context.Context, deviceID string) (*
 	if err := u.doJSON(ctx, http.MethodGet, "/api/devices/", nil, u.cfg.UUSessID, u.sess, &devs); err != nil {
 		return nil, false, err
 	}
+	devs.Devices = dedupeUUDevices(devs.Devices)
 	for _, d := range devs.Devices {
 		if uuDeviceKey(d.DeviceInfo) == deviceID {
 			info := d.DeviceInfo
@@ -1630,16 +1632,18 @@ type uuDeviceInfo struct {
 	Online      *bool    `json:"online,omitempty"`
 }
 
+type uuDeviceItem struct {
+	AccStatus  string       `json:"acc_status"`
+	AccPeriod  *float64     `json:"acc_period,omitempty"`
+	Online     *bool        `json:"online,omitempty"`
+	DeviceInfo uuDeviceInfo `json:"deviceinfo"`
+	Name       string       `json:"name"`
+}
+
 type uuDevicesResp struct {
-	Status  string `json:"status"`
-	Online  bool   `json:"online"`
-	Devices []struct {
-		AccStatus  string       `json:"acc_status"`
-		AccPeriod  *float64     `json:"acc_period,omitempty"`
-		Online     *bool        `json:"online,omitempty"`
-		DeviceInfo uuDeviceInfo `json:"deviceinfo"`
-		Name       string       `json:"name"`
-	} `json:"devices"`
+	Status          string         `json:"status"`
+	Online          bool           `json:"online"`
+	Devices         []uuDeviceItem `json:"devices"`
 	GameModeSetting struct {
 		DeviceSetting map[string]struct {
 			AccMode    string `json:"acc_mode"`
@@ -2018,6 +2022,42 @@ func uuDeviceKey(info uuDeviceInfo) string {
 	return info.Type + "-" + info.MAC
 }
 
+func uuDeviceScore(d uuDeviceItem) int {
+	score := 0
+	if d.AccStatus == "acced" || d.DeviceInfo.Acced {
+		score += 4
+	}
+	if (d.Online != nil && *d.Online) || (d.DeviceInfo.Online != nil && *d.DeviceInfo.Online) {
+		score += 2
+	}
+	if strings.TrimSpace(d.DeviceInfo.IP) != "" {
+		score++
+	}
+	return score
+}
+
+// dedupeUUDevices collapses duplicate entries sharing the same type-mac key
+// (e.g. when a console's LAN IP changes while uuplugin still holds the old IP),
+// preferring the actively accelerating entry so it can be stopped or switched,
+// and otherwise preferring online / newer entries.
+func dedupeUUDevices(devices []uuDeviceItem) []uuDeviceItem {
+	if len(devices) <= 1 {
+		return devices
+	}
+	out := make([]uuDeviceItem, 0, len(devices))
+	idxByKey := make(map[string]int, len(devices))
+	for _, d := range devices {
+		key := uuDeviceKey(d.DeviceInfo)
+		if prevIdx, ok := idxByKey[key]; !ok {
+			idxByKey[key] = len(out)
+			out = append(out, d)
+		} else if uuDeviceScore(d) >= uuDeviceScore(out[prevIdx]) {
+			out[prevIdx] = d
+		}
+	}
+	return out
+}
+
 func uuRevision(key, active, ip string, online bool) string {
 	sum := sha256.Sum256([]byte(key + "|" + active + "|" + ip + "|" + strconv.FormatBool(online)))
 	return hex.EncodeToString(sum[:6])
@@ -2115,6 +2155,8 @@ func (u *uuController) StateWithRefresh(ctx context.Context, forceRefresh bool) 
 			return gameState{}, err
 		}
 	}
+
+	devs.Devices = dedupeUUDevices(devs.Devices)
 
 	// Wave 2: concurrently refresh any uncached/expired read-only endpoints + LAN online probe.
 	uuSessID, sess, routerSN := u.cfg.UUSessID, u.sess, u.routerSN
@@ -2604,6 +2646,7 @@ func (u *uuController) Apply(ctx context.Context, cmd gameCommand) error {
 	if err := u.doJSON(ctx, http.MethodGet, "/api/devices/", nil, u.cfg.UUSessID, u.sess, &devs); err != nil {
 		return err
 	}
+	devs.Devices = dedupeUUDevices(devs.Devices)
 	var targetInfo *uuDeviceInfo
 	var accing bool
 	for _, d := range devs.Devices {

@@ -1510,3 +1510,172 @@ func TestUUReloginPreservesLocalPreferences(t *testing.T) {
 		t.Fatalf("LoginWithSMS lost local preferences: %+v", u2.cfg)
 	}
 }
+
+func TestUUDuplicateMACDevicesOnIPChange(t *testing.T) {
+	var mu sync.Mutex
+	oldAcced := true
+	newAcced := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/routers/":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"routers": []map[string]any{
+					{"sn": "aa:bb:cc:dd:ee:ff.1", "type": "openwrt", "active": true},
+				},
+			})
+		case "/api/sess":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "sess": "sess-1"})
+		case "/api/login-uu-sess":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/userinfo":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status":      "ok",
+				"vip":         "yes",
+				"max_devices": 2,
+			})
+		case "/api/status":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "online": true})
+		case "/api/devicesetting/all-devices":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/areas/":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"areas":  []map[string]any{{"name": "auto", "display": "自动"}},
+			})
+		case "/api/gamelist":
+			json.NewEncoder(w).Encode(map[string]any{
+				"status":   "ok",
+				"gamelist": map[string]any{"switch": map[string]any{}},
+			})
+		case "/api/recent-acc-gamelist":
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "gamelist": []any{}})
+		case "/api/devices/":
+			oldStatus := "idle"
+			if oldAcced {
+				oldStatus = "acced"
+			}
+			newStatus := "idle"
+			if newAcced {
+				newStatus = "acced"
+			}
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": "ok",
+				"online": true,
+				"devices": []map[string]any{
+					{
+						"acc_status": oldStatus,
+						"name":       "Switch",
+						"deviceinfo": map[string]any{
+							"hostname": "Switch (192.168.0.158)",
+							"ip":       "192.168.0.158",
+							"mac":      "78:81:8c:da:0b:b0",
+							"type":     "switch",
+							"acced":    oldAcced,
+						},
+					},
+					{
+						"acc_status": newStatus,
+						"name":       "Switch",
+						"deviceinfo": map[string]any{
+							"hostname": "Switch (192.168.0.159)",
+							"ip":       "192.168.0.159",
+							"mac":      "78:81:8c:da:0b:b0",
+							"type":     "switch",
+							"acced":    newAcced,
+						},
+					},
+				},
+				"game_mode_setting": map[string]any{
+					"device_setting": map[string]any{
+						"switch-78:81:8c:da:0b:b0": map[string]any{
+							"acc_mode":  "area",
+							"area_name": "auto",
+						},
+					},
+				},
+			})
+		case "/api/stop-acc":
+			oldAcced = false
+			newAcced = false
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/acc-mode-setting":
+			w.WriteHeader(200)
+		case "/api/acc":
+			var body struct {
+				DeviceInfo uuDeviceInfo `json:"deviceinfo"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			if body.DeviceInfo.IP == "192.168.0.159" {
+				newAcced = true
+			} else {
+				oldAcced = true
+			}
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u := newUUController()
+	u.baseURL = srv.URL
+	u.configPath = filepath.Join(t.TempDir(), "uu-account.json")
+	u.lanMAC = func() string { return "aa:bb:cc:dd:ee:ff" }
+	u.lanOnline = func(_ context.Context, infos []uuDeviceInfo) (map[string]bool, bool) {
+		out := make(map[string]bool, len(infos))
+		for _, info := range infos {
+			out[uuDeviceKey(info)] = true
+		}
+		return out, true
+	}
+	if err := u.Configure(t.Context(), gameAccountInput{SessID: "1234567890abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+
+	a := auth{controller: u}
+	// Initial state: deduplicated to 1 device, keeping the accelerating .158 entry.
+	rec := httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodGet, "/game-control", nil))
+	if rec.Code != 200 {
+		t.Fatalf("GET /game-control failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var st gameState
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Devices) != 1 || st.Devices[0].IP != "192.168.0.158" || st.Devices[0].Active != "area|auto" {
+		t.Fatalf("expected single active .158 device, got %+v", st.Devices)
+	}
+
+	// Stop acceleration on the deduplicated device must succeed (not 409).
+	cmdBody, _ := json.Marshal(gameCommand{Device: st.Devices[0].ID, Revision: st.Devices[0].Revision, Action: "stop"})
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-control", strings.NewReader(string(cmdBody))))
+	if rec.Code != 200 {
+		t.Fatalf("stop failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Devices) != 1 || st.Devices[0].IP != "192.168.0.159" || st.Devices[0].Active != "" {
+		t.Fatalf("expected single idle .159 device after stop, got %+v", st.Devices)
+	}
+
+	// Start acceleration now targets the new .159 IP.
+	cmdBody, _ = json.Marshal(gameCommand{Device: st.Devices[0].ID, Revision: st.Devices[0].Revision, Action: "start", Route: "area|auto"})
+	rec = httptest.NewRecorder()
+	a.manage(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/game-control", strings.NewReader(string(cmdBody))))
+	if rec.Code != 200 {
+		t.Fatalf("start failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Devices) != 1 || st.Devices[0].IP != "192.168.0.159" || st.Devices[0].Active != "area|auto" {
+		t.Fatalf("expected single active .159 device after start, got %+v", st.Devices)
+	}
+}
